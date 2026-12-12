@@ -84,14 +84,19 @@
   let pageEnterTimer = null;
   let pageLeaveTimer = null;
   let pageNavSeq = 0;
-  let logFilterTimer = null;
   let logFilterSeq = 0;
-  let memberFilterTimer = null;
-  let memberFilterSeq = 0;
+  let logLeaveTimer = 0;
   let chartObserver = null;
   let chartRevealRaf = 0;
   let undoFn = null;
   const prefersReducedMotion = () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function pulseEnteringRow(tr) {
+    if (!tr || prefersReducedMotion()) return;
+    tr.classList.remove('is-row-entering');
+    void tr.offsetWidth;
+    tr.classList.add('is-row-entering');
+    setTimeout(() => tr.classList.remove('is-row-entering'), 320);
+  }
 
   const makeId = () => `m_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   const round3 = (v) => Math.round((Number(v) + Number.EPSILON) * 1000) / 1000;
@@ -220,7 +225,11 @@
   let pushBusy = false;
   async function refreshPushStatus(rerenderIfSettings = false) {
     if (!window.HLPush) return null;
-    pushStatus = await window.HLPush.getStatus();
+    try {
+      pushStatus = await window.HLPush.getStatus();
+    } catch (err) {
+      pushStatus = { supported: false, iosNeedsInstall: false, permission: 'default', subscribed: false, timezone: 'UTC', prefs: { notifyMealReminder: true, notifySyncUpdates: true } };
+    }
     if (rerenderIfSettings && activePage === 'settings') renderCurrentPage();
     return pushStatus;
   }
@@ -231,7 +240,7 @@
     applyRemote: (newState) => {
       state = normalizeState(newState);
       ensurePeriod(state.currentPeriod);
-      saveState();
+      saveState(true);
       renderCurrentPage();
     },
     isBusy: () => entryDialog.open || memberDialog.open || confirmDialog.open || !!(document.activeElement && root.contains(document.activeElement) && document.activeElement.matches('input.cell')),
@@ -290,6 +299,19 @@
     const days = Math.floor((Date.now() - new Date(state.lastBackup).getTime()) / 864e5);
     return `Last backup: ${days <= 0 ? 'today' : days === 1 ? 'yesterday' : days + ' days ago'}`;
   }
+  function shouldShowBackupWarning() {
+    const cloudOn = !!(window.HLCloud && window.HLCloud.isConnected());
+    if (cloudOn || countEntries() === 0) return false;
+    const days = state.lastBackup ? (Date.now() - new Date(state.lastBackup).getTime()) / 864e5 : Infinity;
+    return days >= BACKUP_REMINDER_DAYS;
+  }
+  function backupWarningText() {
+    if (state.lastBackup) {
+      const days = (Date.now() - new Date(state.lastBackup).getTime()) / 864e5;
+      if (days >= BACKUP_REMINDER_DAYS) return 'It’s been over a week since your last backup. Data lives only in this browser.';
+    }
+    return 'You haven’t downloaded a backup yet. Data lives only in this browser.';
+  }
   function cloudStatusValClass(cls) {
     if (cls === 'error') return 'val-bad';
     if (cls === 'offline' || cls === 'syncing') return 'val-warn';
@@ -297,13 +319,6 @@
   }
   function updateSaveChip() {
     const cloudOn = !!(window.HLCloud && window.HLCloud.isConnected());
-    document.querySelectorAll('.js-dot').forEach((e) => {
-      e.classList.remove('offline', 'online', 'syncing', 'error', 'bad');
-      if (!storageOK || storageLoadError) e.classList.add('bad');
-      else if (cloudOn && cloudStatus.cls) e.classList.add(cloudStatus.cls);
-    });
-    document.querySelectorAll('.js-save').forEach((e) => { e.textContent = saveText(); });
-    document.querySelectorAll('.js-backup').forEach((e) => { e.textContent = backupText(); });
     document.querySelectorAll('.js-cloud-status-text').forEach((e) => {
       e.textContent = cloudOn && cloudStatus.text ? cloudStatus.text : 'Connected';
     });
@@ -641,12 +656,14 @@
     if (storageLoadError) alerts.push(`<div class="alert bad">${icon('alert')}<div class="grow"><b>Saved data could not be read.</b> The original data has been left untouched. Download a copy before restoring a valid backup or erasing the ledger.</div><button class="btn btn-sm btn-quiet" data-action="download-recovery-copy">Download original data</button></div>`);
     else if (!storageOK) alerts.push(`<div class="alert bad">${icon('alert')}<div class="grow"><b>Changes can’t be saved in this browser.</b> Download a backup now so you don’t lose work.</div><button class="btn btn-sm btn-quiet" data-action="export-backup">Download backup</button></div>`);
     if (s.totalExpense > 0 && s.totalMeals === 0) alerts.push(`<div class="alert warn">${icon('alert')}<div class="grow"><b>Expenses are recorded but no meals are.</b> Enter meal counts so the meal rate and member costs can be calculated.</div><button class="btn btn-sm btn-quiet" data-action="go-log">Open daily log</button></div>`);
-    const days = state.lastBackup ? (Date.now() - new Date(state.lastBackup).getTime()) / 864e5 : Infinity;
     const cloudOnNow = !!(window.HLCloud && window.HLCloud.isConnected());
     if (cloudOnNow) {
       const pending = window.HLCloud.pendingCount();
       if (pending > 0 && (cloudStatus.cls === 'error' || cloudStatus.cls === 'offline')) alerts.push(`<div class="alert info">${icon('info')}<div class="grow"><b>${pending} change${pending === 1 ? '' : 's'} not in the cloud yet.</b> They’re safe on this device and will upload when the connection is back.</div><button class="btn btn-sm btn-quiet" data-action="supabase-sync">Sync now</button></div>`);
-    } else if (countEntries() > 0 && days >= BACKUP_REMINDER_DAYS) alerts.push(`<div class="alert info">${icon('info')}<div class="grow">${state.lastBackup ? 'It’s been over a week since your last backup.' : 'You haven’t downloaded a backup yet.'} Data lives only in this browser.</div><button class="btn btn-sm btn-quiet" data-action="export-backup">Download backup</button></div>`);
+    }
+    if (shouldShowBackupWarning()) {
+      alerts.push(`<div class="alert info">${icon('info')}<div class="grow">${esc(backupWarningText())}</div><button class="btn btn-sm btn-quiet" data-action="export-backup">${icon('download')}Download backup</button></div>`);
+    }
     if (needsLateMealReminder()) {
       alerts.unshift(`<div class="alert bad" id="meal-reminder-alert">${icon('alert')}<div class="grow"><b>11 PM Meal Reminder:</b> Meals for today have not been added yet! Please record today's entry before midnight.</div><button class="btn btn-sm btn-quiet" data-action="add-today-meals">Record today</button></div>`);
     }
@@ -702,13 +719,6 @@
       <section class="page-heading"><div><h1>Overview</h1><p><span id="ov-period-label">${periodLabel()}</span>. Who owes what, where the money went, and what’s left in hand.</p></div>
         <div class="heading-actions"><button class="btn btn-quiet" data-action="copy-summary">${icon('copy')}Copy summary</button><button class="btn btn-quiet" data-action="export-pdf">${icon('download')}Download PDF</button></div></section>
       <div id="ov-alerts">${alertsHtml}</div>
-      <section class="overview-status card" aria-label="Storage and backup status">
-        <div class="overview-status-main">
-          <div class="row"><span class="dot js-dot${storageOK ? '' : ' bad'}" aria-hidden="true"></span><strong class="js-save">${saveText()}</strong></div>
-          <div class="js-backup">${backupText()}</div>
-        </div>
-        <button type="button" class="btn btn-quiet btn-sm" data-action="export-backup">${icon('download')}Download backup</button>
-      </section>
       <section class="summary-strip balance-summary card balance-${s.balanceInHand < 0 ? 'negative' : s.balanceInHand > 0 ? 'positive' : 'zero'}" id="ov-balance-card" aria-label="Balance in hand">
         <div class="summary-strip-copy"><strong>Balance in hand</strong><span>${responsiveLabel('Gross deposits', 'Deposits')} − expense − withdrawals</span><span class="balance-warning" id="ov-balance-warn"${s.balanceInHand < 0 ? '' : ' hidden'}>${icon('alert')}Cash in hand is below zero</span></div>
         <strong class="summary-strip-value ${s.balanceInHand < 0 ? 'neg' : ''}" id="ov-balance-val">${money(s.balanceInHand)}</strong>
@@ -969,7 +979,7 @@
     const isToday = date === today;
     const meals = state.members.map((m) => `<td>${logInput('meal', date, m.id, e.meals[m.id], `${m.name} meals`)}</td>`).join('');
     const deps = state.members.map((m, k) => `<td${k === 0 ? ' class="sep"' : ''}>${logInput('deposit', date, m.id, e.deposits[m.id], `${m.name} deposit`)}</td>`).join('');
-    return `<tr class="${isToday ? 'is-today' : ''}">
+    return `<tr class="${isToday ? 'is-today' : ''}" data-row-date="${date}">
       <th class="date-col" scope="row"><button class="date-btn" data-action="edit-day" data-date="${date}" title="Edit this whole day"><b data-date-label>${esc(dayLabel(date))}</b><small><span data-day-num>Day ${i + 1}</span><span class="today" data-today-badge${isToday ? '' : ' hidden'}>Today</span></small></button></th>
       ${meals}<td class="calc"><span data-out="meals" data-date="${date}">${d.meals ? num(d.meals) : '–'}</span></td>
       ${deps}<td>${logInput('extra', date, null, e.extra, 'Extra deposit')}</td>
@@ -978,6 +988,89 @@
       <td class="calc cash-taken-cell"><button type="button" class="cash-taken-edit" data-action="edit-day" data-date="${date}" aria-label="Manage ${e.withdrawals.length} cash withdrawals for ${esc(dayLabel(date))}"><span data-out="cashTaken" data-date="${date}">${d.cashTaken ? money(d.cashTaken) : '–'}</span><small data-wd-count="${date}">${e.withdrawals.length ? `${e.withdrawals.length} record${e.withdrawals.length === 1 ? '' : 's'}` : 'Add'}</small></button></td>
       <td class="taken-by" data-taker="${date}">${esc(formatTakerText(e.withdrawals))}</td>
       <td class="bal ${d.balance < 0 ? 'negative' : ''}"><span data-out="balance" data-date="${date}">${d.hasActivity ? money(d.balance) : '–'}</span></td></tr>`;
+  }
+
+  function makeDailyLogRow(s, i, today = todayKey()) {
+    const tpl = document.createElement('template');
+    tpl.innerHTML = dailyLogRowHtml(s, i, today);
+    return tpl.content.firstElementChild;
+  }
+
+  function updateDailyLogRowInPlace(tr, s, dayIdx, memberById, today, animate) {
+    const date = s.days[dayIdx];
+    const e = getEntry(date);
+    const d = s.daily[dayIdx];
+    const isToday = date === today;
+
+    tr.dataset.rowDate = date;
+    tr.classList.toggle('is-today', isToday);
+    const dateBtn = tr.querySelector('.date-btn');
+    if (dateBtn) dateBtn.dataset.date = date;
+    setTextChanged(tr.querySelector('[data-date-label]'), dayLabel(date), animate);
+    setTextChanged(tr.querySelector('[data-day-num]'), `Day ${dayIdx + 1}`, animate);
+    const todayBadge = tr.querySelector('[data-today-badge]');
+    if (todayBadge) {
+      const wasHidden = todayBadge.hidden;
+      todayBadge.hidden = !isToday;
+      if (wasHidden && isToday && animate) pulseChangedNode(todayBadge);
+    }
+
+    tr.querySelectorAll('input.cell[data-kind]').forEach((inp) => {
+      const kind = inp.dataset.kind;
+      const memberId = inp.dataset.member || '';
+      inp.dataset.date = date;
+      const baseLabel = kind === 'meal' ? `${memberById.get(memberId) || ''} meals`
+        : kind === 'deposit' ? `${memberById.get(memberId) || ''} deposit`
+        : kind === 'extra' ? 'Extra deposit'
+        : 'Kitchen expense';
+      inp.setAttribute('aria-label', `${baseLabel}, ${dayLabel(date)}`);
+      if (document.activeElement === inp) return;
+      const rawVal = kind === 'meal' ? e.meals[memberId]
+        : kind === 'deposit' ? e.deposits[memberId]
+        : e[kind];
+      const nextStr = nonNegative(rawVal) > 0 ? String(rawVal) : '';
+      if (inp.value !== nextStr) {
+        inp.value = nextStr;
+        if (animate) pulseChangedNode(inp);
+      }
+    });
+
+    const outMeals = tr.querySelector('[data-out="meals"]');
+    if (outMeals) {
+      outMeals.dataset.date = date;
+      setTextChanged(outMeals, d.meals ? num(d.meals) : '–', animate);
+    }
+    const outDeps = tr.querySelector('[data-out="deposits"]');
+    if (outDeps) {
+      outDeps.dataset.date = date;
+      setTextChanged(outDeps, d.deposits ? money(d.deposits) : '–', animate);
+    }
+    const wdBtn = tr.querySelector('.cash-taken-edit');
+    if (wdBtn) {
+      wdBtn.dataset.date = date;
+      wdBtn.setAttribute('aria-label', `Manage ${e.withdrawals.length} cash withdrawals for ${dayLabel(date)}`);
+    }
+    const outTaken = tr.querySelector('[data-out="cashTaken"]');
+    if (outTaken) {
+      outTaken.dataset.date = date;
+      setTextChanged(outTaken, d.cashTaken ? money(d.cashTaken) : '–', animate);
+    }
+    const wdCountEl = tr.querySelector('[data-wd-count]');
+    if (wdCountEl) {
+      wdCountEl.dataset.wdCount = date;
+      setTextChanged(wdCountEl, e.withdrawals.length ? `${e.withdrawals.length} record${e.withdrawals.length === 1 ? '' : 's'}` : 'Add', animate);
+    }
+    const takerEl = tr.querySelector('[data-taker]');
+    if (takerEl) {
+      takerEl.dataset.taker = date;
+      setTextChanged(takerEl, formatTakerText(e.withdrawals, memberById), animate);
+    }
+    const outBal = tr.querySelector('[data-out="balance"]');
+    if (outBal) {
+      outBal.dataset.date = date;
+      outBal.parentElement.classList.toggle('negative', d.balance < 0);
+      setTextChanged(outBal, d.hasActivity ? money(d.balance) : '–', animate);
+    }
   }
 
   function dailyLogBodyHtml(s) {
@@ -1008,34 +1101,20 @@
     el.classList.add(cls);
   }
 
-  function applyLogFilter(nextFilter) {
+  function applyLogFilter(nextFilter, { smoothLeave = true } = {}) {
     const normalized = nextFilter === 'active' ? 'active' : 'all';
-    if (logFilter === normalized && $('#log-body-wrap')) return;
+    const hasLeaving = !!root.querySelector('.log-table tbody tr.is-row-leaving');
+    if (logFilter === normalized && $('#log-body-wrap') && !hasLeaving) return;
     logFilter = normalized;
+    logFilterSeq += 1;
+    clearTimeout(logLeaveTimer);
+    logLeaveTimer = 0;
+    root.querySelectorAll('.log-table tbody tr.is-row-leaving').forEach((tr) => tr.classList.remove('is-row-leaving'));
     root.querySelectorAll('.log-tools-actions [data-log-filter]').forEach((btn) => {
       btn.setAttribute('aria-pressed', String(btn.dataset.logFilter === logFilter));
     });
-    const wrap = $('#log-body-wrap');
-    if (!wrap) { renderCurrentPage(); return; }
-    clearTimeout(logFilterTimer);
-    const seq = ++logFilterSeq;
-    const swap = () => {
-      if (seq !== logFilterSeq) return;
-      const target = $('#log-body-wrap');
-      if (!target) return;
-      const s = calc();
-      const hasRows = s.days.some((_, i) => logFilter === 'all' || s.daily[i].hasActivity);
-      target.classList.remove('is-leaving');
-      target.dataset.logSig = dailyLogStructureSig(s);
-      target.dataset.colSig = hasRows ? dailyLogColSig() : '';
-      target.dataset.emptyFilter = hasRows ? '' : logFilter;
-      target.innerHTML = dailyLogBodyHtml(s);
-      replayAnim(target, 'is-animating');
-    };
-    if (prefersReducedMotion()) { swap(); return; }
-    wrap.classList.remove('is-animating');
-    wrap.classList.add('is-leaving');
-    logFilterTimer = setTimeout(swap, 145);
+    if (!$('#log-body-wrap')) { renderCurrentPage(); return; }
+    syncDailyLogInPlace(true, { smoothLeave });
   }
 
   function renderDailyLog() {
@@ -1099,7 +1178,12 @@
     });
   }
 
-  function syncDailyLogInPlace(animate = true) {
+  function syncDailyLogInPlace(animate = true, { smoothLeave = false } = {}) {
+    if (!smoothLeave) {
+      logFilterSeq += 1;
+      clearTimeout(logLeaveTimer);
+      logLeaveTimer = 0;
+    }
     const s = calc();
     setTextChanged($('#log-period-label'), periodLabel(), animate);
     setTextChanged($('#log-all-count'), String(s.days.length), animate);
@@ -1118,6 +1202,23 @@
     const colSig = dailyLogColSig();
     const visibleIndices = s.days.map((_, i) => i).filter((i) => logFilter === 'all' || s.daily[i].hasActivity);
     const tbody = wrap.querySelector('.log-table tbody');
+
+    if (smoothLeave && animate && !prefersReducedMotion() && tbody && wrap.dataset.colSig === colSig) {
+      const existingRows = Array.from(tbody.children);
+      const visibleDateSet = new Set(visibleIndices.map((dayIdx) => s.days[dayIdx]));
+      const leavingRows = existingRows.filter((tr) => !visibleDateSet.has(tr.dataset.rowDate));
+      const hasOverlapOrEmpty = visibleIndices.length === 0 || visibleIndices.some((dayIdx) => existingRows.some((tr) => tr.dataset.rowDate === s.days[dayIdx]));
+      if (leavingRows.length > 0 && hasOverlapOrEmpty) {
+        leavingRows.forEach((tr) => tr.classList.add('is-row-leaving'));
+        const seq = logFilterSeq;
+        logLeaveTimer = setTimeout(() => {
+          if (seq !== logFilterSeq || activePage !== 'log') return;
+          logLeaveTimer = 0;
+          syncDailyLogInPlace(true, { smoothLeave: false });
+        }, 155);
+        return;
+      }
+    }
 
     if (tbody && wrap.dataset.colSig === colSig && visibleIndices.length > 0) {
       wrap.dataset.logSig = nextSig;
@@ -1139,91 +1240,64 @@
       });
 
       const existingRows = Array.from(tbody.children);
-      const sharedLen = Math.min(existingRows.length, visibleIndices.length);
-      for (let r = 0; r < sharedLen; r++) {
-        const tr = existingRows[r];
-        const dayIdx = visibleIndices[r];
-        const date = s.days[dayIdx];
-        const e = getEntry(date);
-        const d = s.daily[dayIdx];
-        const isToday = date === today;
-
-        tr.classList.toggle('is-today', isToday);
-        const dateBtn = tr.querySelector('.date-btn');
-        if (dateBtn) dateBtn.dataset.date = date;
-        setTextChanged(tr.querySelector('[data-date-label]'), dayLabel(date), animate);
-        setTextChanged(tr.querySelector('[data-day-num]'), `Day ${dayIdx + 1}`, animate);
-        const todayBadge = tr.querySelector('[data-today-badge]');
-        if (todayBadge) {
-          const wasHidden = todayBadge.hidden;
-          todayBadge.hidden = !isToday;
-          if (wasHidden && isToday && animate) pulseChangedNode(todayBadge);
+      const existingByDate = new Map();
+      const oldTopByDate = new Map();
+      const canFlip = animate && !prefersReducedMotion();
+      existingRows.forEach((tr) => {
+        tr.classList.remove('is-row-leaving');
+        if (tr.dataset.rowDate) {
+          existingByDate.set(tr.dataset.rowDate, tr);
+          if (canFlip) oldTopByDate.set(tr.dataset.rowDate, tr.getBoundingClientRect().top);
         }
+      });
+      const samePeriodOverlap = visibleIndices.some((dayIdx) => existingByDate.has(s.days[dayIdx]));
 
-        tr.querySelectorAll('input.cell[data-kind]').forEach((inp) => {
-          const kind = inp.dataset.kind;
-          const memberId = inp.dataset.member || '';
-          inp.dataset.date = date;
-          const baseLabel = kind === 'meal' ? `${memberById.get(memberId) || ''} meals`
-            : kind === 'deposit' ? `${memberById.get(memberId) || ''} deposit`
-            : kind === 'extra' ? 'Extra deposit'
-            : 'Kitchen expense';
-          inp.setAttribute('aria-label', `${baseLabel}, ${dayLabel(date)}`);
-          if (document.activeElement === inp) return;
-          const rawVal = kind === 'meal' ? e.meals[memberId]
-            : kind === 'deposit' ? e.deposits[memberId]
-            : e[kind];
-          const nextStr = nonNegative(rawVal) > 0 ? String(rawVal) : '';
-          if (inp.value !== nextStr) {
-            inp.value = nextStr;
-            if (animate) pulseChangedNode(inp);
-          }
+      if (samePeriodOverlap) {
+        const visibleDateSet = new Set(visibleIndices.map((dayIdx) => s.days[dayIdx]));
+        existingRows.forEach((tr) => {
+          if (!visibleDateSet.has(tr.dataset.rowDate)) tr.remove();
         });
-
-        const outMeals = tr.querySelector('[data-out="meals"]');
-        if (outMeals) {
-          outMeals.dataset.date = date;
-          setTextChanged(outMeals, d.meals ? num(d.meals) : '–', animate);
+        const keptRows = [];
+        for (let r = 0; r < visibleIndices.length; r++) {
+          const dayIdx = visibleIndices[r];
+          const date = s.days[dayIdx];
+          let tr = existingByDate.get(date);
+          const isNew = !tr;
+          if (!tr) tr = makeDailyLogRow(s, dayIdx, today);
+          else {
+            updateDailyLogRowInPlace(tr, s, dayIdx, memberById, today, animate);
+            keptRows.push(tr);
+          }
+          const currentAtPos = tbody.children[r] || null;
+          if (currentAtPos !== tr) tbody.insertBefore(tr, currentAtPos);
+          if (isNew && animate) pulseEnteringRow(tr);
         }
-        const outDeps = tr.querySelector('[data-out="deposits"]');
-        if (outDeps) {
-          outDeps.dataset.date = date;
-          setTextChanged(outDeps, d.deposits ? money(d.deposits) : '–', animate);
+        if (canFlip && keptRows.length) {
+          keptRows.forEach((tr) => {
+            const oldTop = oldTopByDate.get(tr.dataset.rowDate);
+            if (oldTop === undefined || typeof tr.animate !== 'function') return;
+            const dy = oldTop - tr.getBoundingClientRect().top;
+            if (Math.abs(dy) > 1 && Math.abs(dy) < 900) {
+              tr.animate(
+                [{ transform: `translateY(${dy}px)` }, { transform: 'translateY(0)' }],
+                { duration: 250, easing: 'cubic-bezier(.22,.61,.36,1)' }
+              );
+            }
+          });
         }
-        const wdBtn = tr.querySelector('.cash-taken-edit');
-        if (wdBtn) {
-          wdBtn.dataset.date = date;
-          wdBtn.setAttribute('aria-label', `Manage ${e.withdrawals.length} cash withdrawals for ${dayLabel(date)}`);
+      } else {
+        const sharedLen = Math.min(existingRows.length, visibleIndices.length);
+        for (let r = 0; r < sharedLen; r++) {
+          updateDailyLogRowInPlace(existingRows[r], s, visibleIndices[r], memberById, today, animate);
         }
-        const outTaken = tr.querySelector('[data-out="cashTaken"]');
-        if (outTaken) {
-          outTaken.dataset.date = date;
-          setTextChanged(outTaken, d.cashTaken ? money(d.cashTaken) : '–', animate);
+        while (tbody.children.length > visibleIndices.length) {
+          tbody.lastElementChild.remove();
         }
-        const wdCountEl = tr.querySelector('[data-wd-count]');
-        if (wdCountEl) {
-          wdCountEl.dataset.wdCount = date;
-          setTextChanged(wdCountEl, e.withdrawals.length ? `${e.withdrawals.length} record${e.withdrawals.length === 1 ? '' : 's'}` : 'Add', animate);
+        for (let r = existingRows.length; r < visibleIndices.length; r++) {
+          const tr = makeDailyLogRow(s, visibleIndices[r], today);
+          tbody.appendChild(tr);
+          if (animate) pulseEnteringRow(tr);
         }
-        const takerEl = tr.querySelector('[data-taker]');
-        if (takerEl) {
-          takerEl.dataset.taker = date;
-          setTextChanged(takerEl, formatTakerText(e.withdrawals, memberById), animate);
-        }
-        const outBal = tr.querySelector('[data-out="balance"]');
-        if (outBal) {
-          outBal.dataset.date = date;
-          outBal.parentElement.classList.toggle('negative', d.balance < 0);
-          setTextChanged(outBal, d.hasActivity ? money(d.balance) : '–', animate);
-        }
-      }
-
-      while (tbody.children.length > visibleIndices.length) {
-        tbody.lastElementChild.remove();
-      }
-      for (let r = existingRows.length; r < visibleIndices.length; r++) {
-        tbody.insertAdjacentHTML('beforeend', dailyLogRowHtml(s, visibleIndices[r], today));
-        if (animate && tbody.lastElementChild) pulseChangedNode(tbody.lastElementChild);
       }
 
       const setFoot = (sel, text) => setTextChanged(wrap.querySelector(sel), text, animate);
@@ -1243,14 +1317,14 @@
         wrap.dataset.colSig = '';
         wrap.dataset.emptyFilter = logFilter;
         wrap.innerHTML = dailyLogBodyHtml(s);
-        if (animate) pulseChangedNode(wrap);
+        if (animate) replayAnim(wrap, 'is-animating');
       }
     } else if (wrap.dataset.logSig !== nextSig || wrap.dataset.colSig !== colSig) {
       wrap.dataset.logSig = nextSig;
       wrap.dataset.colSig = colSig;
       wrap.dataset.emptyFilter = '';
       wrap.innerHTML = dailyLogBodyHtml(s);
-      if (animate) pulseChangedNode(wrap);
+      if (animate) wrap.querySelectorAll('.log-table tbody tr').forEach((tr) => pulseEnteringRow(tr));
     }
   }
 
@@ -1266,6 +1340,57 @@
     ];
   }
 
+  function memberCardHtml(m, i, t, st) {
+    return `<article class="member-card" data-member-card-id="${esc(m.id)}">
+      <div class="member-top"><div class="avatar t${i % 4}" data-member-field="avatar">${esc(memberInitials(m.name))}</div><div class="member-name"><strong data-member-field="name">${esc(m.name)}</strong><span data-member-field="meals-sub">${num(t.meals)} meals this period</span></div></div>
+      <section class="member-net" aria-label="${esc(m.name)} net paid calculation">
+        <div class="member-net-head"><span>Net paid</span><span class="member-net-hint">Deposits minus withdrawals</span></div>
+        <strong class="member-net-value ${balClass(t.netPaid)}" data-member-field="netPaid">${money(t.netPaid, true)}</strong>
+        <div class="member-net-breakdown"><span>Deposited <b data-member-field="deposits">${money(t.deposits)}</b></span><span>Cash withdrawn <b data-member-field="cashTaken">${money(t.cashTaken)}</b></span></div>
+      </section>
+      <div class="member-settlement">
+        <div class="member-settlement-cost"><span>Meal cost</span><b data-member-field="cost">${money(t.cost, true)}</b></div>
+        <div class="member-settlement-balance"><span>Remaining after meals</span><div><strong class="${balClass(t.balance)}" data-member-field="balance">${money(Math.abs(t.balance), true)}</strong><span class="pill ${st.cls}" data-member-field="status">${st.label}</span></div></div>
+      </div>
+      <div class="member-actions"><button class="btn btn-quiet btn-sm" data-action="edit-member" data-member="${esc(m.id)}">${icon('edit')}Rename</button><button class="btn btn-danger btn-sm" data-action="remove-member" data-member="${esc(m.id)}">${icon('trash')}Remove</button></div></article>`;
+  }
+
+  function makeMemberCardNode(m, i, t, st) {
+    const tpl = document.createElement('template');
+    tpl.innerHTML = memberCardHtml(m, i, t, st);
+    return tpl.content.firstElementChild;
+  }
+
+  function updateMemberCardInPlace(card, m, i, t, st, animate) {
+    const avatarEl = card.querySelector('[data-member-field="avatar"]');
+    if (avatarEl) {
+      avatarEl.className = `avatar t${i % 4}`;
+      setTextChanged(avatarEl, memberInitials(m.name), animate);
+    }
+    setTextChanged(card.querySelector('[data-member-field="name"]'), m.name, animate);
+    setTextChanged(card.querySelector('[data-member-field="meals-sub"]'), `${num(t.meals)} meals this period`, animate);
+    const netSection = card.querySelector('.member-net');
+    if (netSection) netSection.setAttribute('aria-label', `${m.name} net paid calculation`);
+    const netEl = card.querySelector('[data-member-field="netPaid"]');
+    if (netEl) {
+      netEl.className = `member-net-value ${balClass(t.netPaid)}`;
+      setTextChanged(netEl, money(t.netPaid, true), animate);
+    }
+    setTextChanged(card.querySelector('[data-member-field="deposits"]'), money(t.deposits), animate);
+    setTextChanged(card.querySelector('[data-member-field="cashTaken"]'), money(t.cashTaken), animate);
+    setTextChanged(card.querySelector('[data-member-field="cost"]'), money(t.cost, true), animate);
+    const balEl = card.querySelector('[data-member-field="balance"]');
+    if (balEl) {
+      balEl.className = balClass(t.balance);
+      setTextChanged(balEl, money(Math.abs(t.balance), true), animate);
+    }
+    const statusEl = card.querySelector('[data-member-field="status"]');
+    if (statusEl) {
+      statusEl.className = `pill ${st.cls}`;
+      setTextChanged(statusEl, st.label, animate);
+    }
+  }
+
   function membersResultsData(s) {
     const filteredMembers = state.members.filter((m) => {
       if (memberFilter === 'all') return true;
@@ -1274,18 +1399,7 @@
     const cards = filteredMembers.map((m) => {
       const i = state.members.indexOf(m);
       const t = s.memberTotals[m.id], st = statusFor(t.balance);
-      return `<article class="member-card" data-member-card-id="${esc(m.id)}">
-        <div class="member-top"><div class="avatar t${i % 4}" data-member-field="avatar">${esc(memberInitials(m.name))}</div><div class="member-name"><strong data-member-field="name">${esc(m.name)}</strong><span data-member-field="meals-sub">${num(t.meals)} meals this period</span></div></div>
-        <section class="member-net" aria-label="${esc(m.name)} net paid calculation">
-          <div class="member-net-head"><span>Net paid</span><span class="member-net-hint">Deposits minus withdrawals</span></div>
-          <strong class="member-net-value ${balClass(t.netPaid)}" data-member-field="netPaid">${money(t.netPaid, true)}</strong>
-          <div class="member-net-breakdown"><span>Deposited <b data-member-field="deposits">${money(t.deposits)}</b></span><span>Cash withdrawn <b data-member-field="cashTaken">${money(t.cashTaken)}</b></span></div>
-        </section>
-        <div class="member-settlement">
-          <div class="member-settlement-cost"><span>Meal cost</span><b data-member-field="cost">${money(t.cost, true)}</b></div>
-          <div class="member-settlement-balance"><span>Remaining after meals</span><div><strong class="${balClass(t.balance)}" data-member-field="balance">${money(Math.abs(t.balance), true)}</strong><span class="pill ${st.cls}" data-member-field="status">${st.label}</span></div></div>
-        </div>
-        <div class="member-actions"><button class="btn btn-quiet btn-sm" data-action="edit-member" data-member="${esc(m.id)}">${icon('edit')}Rename</button><button class="btn btn-danger btn-sm" data-action="remove-member" data-member="${esc(m.id)}">${icon('trash')}Remove</button></div></article>`;
+      return memberCardHtml(m, i, t, st);
     }).join('');
     const gridHtml = cards
       ? `<section class="member-grid">${cards}</section>`
@@ -1303,41 +1417,8 @@
       tile.classList.toggle('is-active', active);
       tile.setAttribute('aria-pressed', String(active));
     });
-    const resultsEl = $('#member-results');
-    const metaEl = $('#member-filter-meta');
-    if (!resultsEl || !metaEl) { renderCurrentPage(); return; }
-    const s = calc();
-    const { filteredCount, gridHtml } = membersResultsData(s);
-    const countEl = $('#member-filter-count');
-    const totalEl = $('#member-filter-total');
-    if (countEl) setTextChanged(countEl, String(filteredCount), true);
-    if (totalEl) setTextChanged(totalEl, String(state.members.length), true);
-    const resetLink = $('#member-reset-link');
-    if (resetLink) {
-      const showReset = memberFilter !== 'all';
-      resetLink.classList.toggle('is-visible', showReset);
-      if (showReset) {
-        resetLink.removeAttribute('tabindex');
-        resetLink.removeAttribute('aria-hidden');
-      } else {
-        resetLink.setAttribute('tabindex', '-1');
-        resetLink.setAttribute('aria-hidden', 'true');
-      }
-    }
-    clearTimeout(memberFilterTimer);
-    const seq = ++memberFilterSeq;
-    const swap = () => {
-      if (seq !== memberFilterSeq) return;
-      const target = $('#member-results');
-      if (!target) return;
-      target.classList.remove('is-leaving');
-      target.innerHTML = gridHtml;
-      replayAnim(target, 'is-animating');
-    };
-    if (prefersReducedMotion()) { swap(); return; }
-    resultsEl.classList.remove('is-animating');
-    resultsEl.classList.add('is-leaving');
-    memberFilterTimer = setTimeout(swap, 145);
+    if (!$('#member-results') || !$('#member-filter-meta')) { renderCurrentPage(); return; }
+    syncMembersInPlace(true);
   }
 
   function renderMembers() {
@@ -1391,46 +1472,32 @@
 
     const resultsEl = $('#member-results');
     if (!resultsEl) return;
-    const domCards = Array.from(resultsEl.querySelectorAll('.member-card[data-member-card-id]'));
-    const sameVisible = filteredMembers.length > 0
-      && domCards.length === filteredMembers.length
-      && domCards.every((card, idx) => card.dataset.memberCardId === filteredMembers[idx].id);
-    if (sameVisible) {
-      domCards.forEach((card, idx) => {
-        const m = filteredMembers[idx];
+    const gridEl = resultsEl.querySelector('.member-grid');
+    if (filteredMembers.length > 0 && gridEl) {
+      const existingById = new Map();
+      Array.from(gridEl.querySelectorAll('.member-card[data-member-card-id]')).forEach((card) => {
+        existingById.set(card.dataset.memberCardId, card);
+      });
+      const visibleIds = new Set(filteredMembers.map((m) => m.id));
+      existingById.forEach((card, id) => {
+        if (!visibleIds.has(id)) card.remove();
+      });
+      filteredMembers.forEach((m, idx) => {
         const i = state.members.indexOf(m);
         const t = s.memberTotals[m.id], st = statusFor(t.balance);
-        const avatarEl = card.querySelector('[data-member-field="avatar"]');
-        if (avatarEl) {
-          avatarEl.className = `avatar t${i % 4}`;
-          setTextChanged(avatarEl, memberInitials(m.name), animate);
-        }
-        setTextChanged(card.querySelector('[data-member-field="name"]'), m.name, animate);
-        setTextChanged(card.querySelector('[data-member-field="meals-sub"]'), `${num(t.meals)} meals this period`, animate);
-        const netSection = card.querySelector('.member-net');
-        if (netSection) netSection.setAttribute('aria-label', `${m.name} net paid calculation`);
-        const netEl = card.querySelector('[data-member-field="netPaid"]');
-        if (netEl) {
-          netEl.className = `member-net-value ${balClass(t.netPaid)}`;
-          setTextChanged(netEl, money(t.netPaid, true), animate);
-        }
-        setTextChanged(card.querySelector('[data-member-field="deposits"]'), money(t.deposits), animate);
-        setTextChanged(card.querySelector('[data-member-field="cashTaken"]'), money(t.cashTaken), animate);
-        setTextChanged(card.querySelector('[data-member-field="cost"]'), money(t.cost, true), animate);
-        const balEl = card.querySelector('[data-member-field="balance"]');
-        if (balEl) {
-          balEl.className = balClass(t.balance);
-          setTextChanged(balEl, money(Math.abs(t.balance), true), animate);
-        }
-        const statusEl = card.querySelector('[data-member-field="status"]');
-        if (statusEl) {
-          statusEl.className = `pill ${st.cls}`;
-          setTextChanged(statusEl, st.label, animate);
-        }
+        let card = existingById.get(m.id);
+        const isNew = !card;
+        if (!card) card = makeMemberCardNode(m, i, t, st);
+        else updateMemberCardInPlace(card, m, i, t, st, animate);
+        const currentAtPos = gridEl.children[idx] || null;
+        if (currentAtPos !== card) gridEl.insertBefore(card, currentAtPos);
+        if (isNew && animate) pulseChangedNode(card);
       });
+    } else if (filteredMembers.length === 0) {
+      if (resultsEl.querySelector('.empty') && !gridEl) return;
+      resultsEl.innerHTML = gridHtml;
+      if (animate) pulseChangedNode(resultsEl);
     } else {
-      const prevEmptySig = filteredMembers.length === 0 ? 'empty' : '';
-      if (prevEmptySig && resultsEl.querySelector('.empty') && domCards.length === 0) return;
       resultsEl.innerHTML = gridHtml;
       if (animate) pulseChangedNode(resultsEl);
     }
@@ -1682,10 +1749,9 @@
   function crossfadeRootRender(onAfterSwap) {
     clearTimeout(pageLeaveTimer);
     clearTimeout(pageEnterTimer);
-    clearTimeout(logFilterTimer);
-    clearTimeout(memberFilterTimer);
-    logFilterSeq++;
-    memberFilterSeq++;
+    clearTimeout(logLeaveTimer);
+    logLeaveTimer = 0;
+    logFilterSeq += 1;
     const seq = ++pageNavSeq;
     updateChrome(false);
     const runSwap = () => {
@@ -1719,9 +1785,11 @@
 
   function scrollLogToToday(smooth = false) {
     const sc = root.querySelector('.log-scroll');
-    const row = root.querySelector('tr.is-today') || root.querySelector(`input[data-date="${defaultEntryDate()}"]`)?.closest('tr');
+    const row = root.querySelector('tr.is-today') || root.querySelector(`tr[data-row-date="${defaultEntryDate()}"]`);
     if (sc && row) {
-      sc.scrollTo({ top: Math.max(0, row.offsetTop - 120), behavior: smooth ? 'smooth' : 'auto' });
+      const theadH = sc.querySelector('thead')?.offsetHeight || 72;
+      const top = Math.max(0, sc.scrollTop + (row.getBoundingClientRect().top - sc.getBoundingClientRect().top) - theadH - 12);
+      sc.scrollTo({ top, behavior: smooth ? 'smooth' : 'auto' });
       if (smooth) {
         row.classList.remove('is-flash');
         void row.offsetWidth;
@@ -1734,9 +1802,11 @@
     if (key === state.currentPeriod) return;
     state.currentPeriod = key;
     ensurePeriod(key);
-    saveState();
+    saveState(true);
     renderCurrentPage();
-    if (activePage === 'log') requestAnimationFrame(() => scrollLogToToday(false));
+    if (activePage === 'log' && periodDays().includes(todayKey())) {
+      requestAnimationFrame(() => scrollLogToToday(false));
+    }
   }
 
   /* ---------------- Entry dialog (record a whole day) ---------------- */
@@ -2051,7 +2121,7 @@
       } else if (commitEntry()) {
         state.currentPeriod = thisMonthKey();
         ensurePeriod(state.currentPeriod);
-        saveState();
+        saveState(true);
         renderCurrentPage();
         syncEntryToDate(today, true);
       }
@@ -2337,11 +2407,11 @@
         if (!periodDays().includes(today)) {
           state.currentPeriod = thisMonthKey();
           ensurePeriod(state.currentPeriod);
-          saveState();
+          saveState(true);
           logFilter = 'all';
           renderCurrentPage();
-        } else if (logFilter !== 'all') {
-          applyLogFilter('all');
+        } else if (logFilter !== 'all' && (!root.querySelector(`tr[data-row-date="${today}"]`) || root.querySelector(`tr[data-row-date="${today}"].is-row-leaving`))) {
+          applyLogFilter('all', { smoothLeave: false });
         }
         requestAnimationFrame(() => scrollLogToToday(true));
       }
@@ -2359,7 +2429,7 @@
         if (!periodDays().includes(today)) {
           state.currentPeriod = thisMonthKey();
           ensurePeriod(state.currentPeriod);
-          saveState();
+          saveState(true);
           renderCurrentPage();
         }
         openEntry(today);
