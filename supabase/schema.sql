@@ -52,6 +52,25 @@ create table if not exists public.entries (
 create index if not exists idx_entries_updated_at on public.entries (updated_at asc);
 create index if not exists idx_entries_date on public.entries (date);
 
+-- Enable Supabase Realtime database change events for instant event-driven sync
+do $$
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    if not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'members'
+    ) then
+      alter publication supabase_realtime add table public.members;
+    end if;
+    if not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'entries'
+    ) then
+      alter publication supabase_realtime add table public.entries;
+    end if;
+  end if;
+end $$;
+
 -- 4. Conflict-safe batch save RPC (used by cloud.js)
 create or replace function public.save_days(
   p_by text,

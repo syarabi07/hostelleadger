@@ -261,6 +261,11 @@
     const days = Math.floor((Date.now() - new Date(state.lastBackup).getTime()) / 864e5);
     return `Last backup: ${days <= 0 ? 'today' : days === 1 ? 'yesterday' : days + ' days ago'}`;
   }
+  function cloudStatusValClass(cls) {
+    if (cls === 'error') return 'val-bad';
+    if (cls === 'offline' || cls === 'syncing') return 'val-warn';
+    return 'val-ok';
+  }
   function updateSaveChip() {
     const cloudOn = !!(window.HLCloud && window.HLCloud.isConnected());
     document.querySelectorAll('.js-dot').forEach((e) => {
@@ -270,6 +275,13 @@
     });
     document.querySelectorAll('.js-save').forEach((e) => { e.textContent = saveText(); });
     document.querySelectorAll('.js-backup').forEach((e) => { e.textContent = backupText(); });
+    document.querySelectorAll('.js-cloud-status-text').forEach((e) => {
+      e.textContent = cloudOn && cloudStatus.text ? cloudStatus.text : 'Connected';
+    });
+    document.querySelectorAll('.js-cloud-status').forEach((e) => {
+      e.classList.remove('val-ok', 'val-warn', 'val-bad');
+      e.classList.add(cloudStatusValClass(cloudStatus.cls));
+    });
   }
 
   function ensurePeriod(key) {
@@ -948,7 +960,7 @@
       <section class="settings-grid">
         <article class="card settings-card-cloud"><h2>Cloud sync</h2><p>Keeps the same mess data on every hostel mate’s phone. It works offline and syncs when you’re back online.</p>
           ${cloudConnected ? `
-            <div class="setting-row"><div><strong>Status</strong><span class="val val-ok">${esc(syncText)} · ${esc(window.HLCloud.getConfig().email)}</span></div><button class="btn btn-quiet btn-sm" data-action="supabase-disconnect">Disconnect</button></div>
+            <div class="setting-row"><div><strong>Status</strong><span class="val ${cloudStatusValClass(cloudStatus.cls)} js-cloud-status"><span class="js-cloud-status-text">${esc(syncText)}</span> · ${esc(window.HLCloud.getConfig().email)}</span></div><button class="btn btn-quiet btn-sm" data-action="supabase-disconnect">Disconnect</button></div>
             <div class="setting-row"><div><strong>Manual sync</strong><span>Push/pull latest updates.</span></div><button class="btn btn-primary btn-sm" data-action="supabase-sync">Sync now</button></div>
           ` : `
             <form id="supabase-form" class="supabase-form">
@@ -956,7 +968,7 @@
               <div><label class="field-label" for="sb-key">Supabase Anon Key</label><input class="text-input" id="sb-key" placeholder="eyJhbGciOi..." autocomplete="off" required /></div>
               <div><label class="field-label" for="sb-email">Mess Email</label><input class="text-input" id="sb-email" type="email" placeholder="mess@hostel.com" autocomplete="username" required /></div>
               <div><label class="field-label" for="sb-pass">Mess Password</label><input class="text-input" id="sb-pass" type="password" placeholder="••••••••" autocomplete="current-password" required /></div>
-              <div><label class="field-label" for="sb-name">Your name (shown when figures clash)</label><input class="text-input" id="sb-name" maxlength="32" placeholder="User" autocomplete="off" /></div>
+              <div><label class="field-label" for="sb-name">Your name (shown when figures clash)</label><input class="text-input" id="sb-name" maxlength="32" placeholder="Your name" autocomplete="off" /></div>
               <button class="btn btn-primary btn-sm" type="submit" id="supabase-connect">Connect &amp; Sync</button>
             </form>
           `}
@@ -1076,6 +1088,9 @@
     crossfadeRootRender(() => {
       window.scrollTo({ top: 0 });
       if (page === 'log') requestAnimationFrame(() => scrollLogToToday(false));
+      if (page === 'settings' && window.HLCloud && window.HLCloud.isConnected() && window.HLPush) {
+        refreshPushStatus(true).catch(() => {});
+      }
     });
   }
 
@@ -1378,6 +1393,7 @@
     const step = ev.target.closest('[data-step]');
     if (step) {
       const input = entryForm.querySelector(`input[data-f="meal"][data-m="${step.dataset.m}"]`);
+      if (!input) return;
       input.value = String(Math.max(0, round3(toNumber(input.value) + Number(step.dataset.step)))).replace(/^0$/, '');
       updateEntrySummary();
       return;
@@ -1432,7 +1448,7 @@
       entryForm.querySelectorAll('input[data-f="meal"]').forEach((i) => syncEntryValue(i, ''));
       updateEntrySummary({ animate: true });
     }
-    else if (act === 'copy-prev') {
+    else if (act === 'copy-prev' && idx > 0) {
       const prev = getEntry(days[idx - 1]);
       entryForm.querySelectorAll('input[data-f="meal"]').forEach((i) => syncEntryValue(i, prev.meals[i.dataset.m] || ''));
       updateEntrySummary({ animate: true });
@@ -1457,8 +1473,12 @@
     const name = $('#member-name').value.trim().slice(0, 32);
     if (!name) return;
     if (state.members.some((m) => m.name.toLowerCase() === name.toLowerCase() && m.id !== editingMemberId)) { showToast(`${name} is already added.`, { error: true }); return; }
-    if (editingMemberId) { state.members.find((m) => m.id === editingMemberId).name = name; showToast('Name updated.'); }
-    else { const dropped = dropUnusedPlaceholder(); state.members.push({ id: makeId(), name }); showToast(dropped ? `${name} added. Placeholder “${PLACEHOLDER_NAME}” removed.` : `${name} added.`); }
+    if (editingMemberId) {
+      const target = state.members.find((m) => m.id === editingMemberId);
+      if (!target) return;
+      target.name = name;
+      showToast('Name updated.');
+    } else { const dropped = dropUnusedPlaceholder(); state.members.push({ id: makeId(), name }); showToast(dropped ? `${name} added. Placeholder “${PLACEHOLDER_NAME}” removed.` : `${name} added.`); }
     saveState(); closeDialogSmooth(memberDialog); renderCurrentPage();
   });
   $('#member-close').addEventListener('click', () => closeDialogSmooth(memberDialog));
@@ -1770,6 +1790,9 @@
         try {
           pushStatus = await window.HLPush.enable();
           showToast('Background notifications enabled.');
+        } catch (err) {
+          await refreshPushStatus(false).catch(() => {});
+          throw err;
         } finally {
           pushBusy = false; renderCurrentPage();
         }
@@ -1816,8 +1839,7 @@
       try {
         showToast('Connecting to Supabase...');
         await window.HLCloud.signIn(url, anonKey, email, pass, devName);
-        window.HLCloud.attach(cloudAdapter);
-        const synced = await window.HLCloud.syncNow();
+        const synced = await window.HLCloud.attach(cloudAdapter);
         await refreshPushStatus(false);
         renderCurrentPage();
         if (synced) showToast('Connected to Supabase.');

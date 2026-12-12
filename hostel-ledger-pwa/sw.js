@@ -1,6 +1,6 @@
 /* Hostel Ledger service worker.
    Bump VERSION whenever you change any file so installed copies update. */
-const VERSION = 'v66';
+const VERSION = 'v68';
 const CACHE = 'hostel-ledger-' + VERSION;
 const SHELL = ['./', 'index.html', 'styles.css', 'theme.js', 'cloud.js', 'push.js', 'app.js', 'xlsx-io.js', 'pdf-export.js', 'pwa.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png'];
 const NAV_TIMEOUT = 3500; /* on a slow or flaky connection, open the saved copy instead of waiting */
@@ -21,7 +21,6 @@ self.addEventListener('install', (e) => {
       }
       await cache.put(req, res);
     }));
-    await self.skipWaiting();
   })());
 });
 
@@ -44,31 +43,37 @@ self.addEventListener('fetch', (e) => {
   /* Page loads: network first so updates show up; saved copy if offline or slow. */
   if (req.mode === 'navigate') {
     e.respondWith((async () => {
+      const cache = await caches.open(CACHE);
       try {
+        const netReq = new Request(req.url, { cache: 'no-cache', credentials: 'same-origin' });
         const res = await Promise.race([
-          fetch(req),
+          fetch(netReq),
           new Promise((_, reject) => setTimeout(() => reject(new Error('slow')), NAV_TIMEOUT))
         ]);
-        if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put('index.html', copy)); }
+        if (res.ok && isHtmlResponse(res)) {
+          const copy = res.clone();
+          cache.put('index.html', copy);
+        }
         return res;
       } catch (err) {
-        return (await caches.match('index.html')) || (await caches.match('./')) || Response.error();
+        return (await cache.match('index.html')) || (await cache.match('./')) || Response.error();
       }
     })());
     return;
   }
 
-  /* Everything else: serve from cache instantly if valid, refresh it in the background. */
+  /* Everything else: serve from active version cache if valid, refresh from network bypassing HTTP cache. */
   e.respondWith((async () => {
-    const cached = await caches.match(req);
+    const cache = await caches.open(CACHE);
+    const cached = await cache.match(req);
     const validCached = cached && isValidAssetResponse(url.pathname, cached) ? cached : null;
     if (cached && !validCached) {
-      caches.open(CACHE).then((c) => c.delete(req));
+      cache.delete(req);
     }
-    const fresh = fetch(req).then((res) => {
+    const fresh = fetch(new Request(req, { cache: 'no-cache' })).then((res) => {
       if (isValidAssetResponse(url.pathname, res)) {
         const copy = res.clone();
-        caches.open(CACHE).then((c) => c.put(req, copy));
+        cache.put(req, copy);
       }
       return res;
     }).catch(() => validCached);

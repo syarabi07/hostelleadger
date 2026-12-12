@@ -794,8 +794,8 @@ html.ui-boot *,html.ui-boot *::before,html.ui-boot *::after{transition:none!impo
 .supabase-form .text-input{width:100%;margin-top:4px}
 .supabase-form .btn{margin-top:6px;align-self:flex-start}
 .val-ok{color:var(--green);overflow-wrap:anywhere}
-.val-warn{color:var(--orange)}
-.val-bad{color:var(--red)}
+.val-warn{color:var(--orange);overflow-wrap:anywhere}
+.val-bad{color:var(--red);overflow-wrap:anywhere}
 .switch-btn{position:relative;flex:0 0 auto;width:44px;height:26px;padding:2px;border:1px solid var(--line-2);border-radius:999px;background:var(--subtle);transition:background-color .2s var(--ease),border-color .2s var(--ease)}
 .switch-btn span{display:block;width:20px;height:20px;border-radius:50%;background:var(--paper);border:1px solid var(--line-2);transition:transform .2s var(--ease),border-color .2s var(--ease)}
 .switch-btn[aria-checked="true"]{background:var(--accent);border-color:var(--accent)}

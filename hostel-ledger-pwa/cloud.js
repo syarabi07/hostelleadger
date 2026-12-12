@@ -15,7 +15,7 @@
   const OVERLAP_MS = 5000;
   const PAGE = 1000;
 
-  const blankCfg = () => ({ url: '', anonKey: '', email: '', accessToken: '', refreshToken: '', tokenExpiresAt: 0, lastPull: EPOCH, firstSyncDone: false, deviceName: '' });
+  const blankCfg = () => ({ url: '', anonKey: '', email: '', accessToken: '', refreshToken: '', tokenExpiresAt: 0, lastPull: EPOCH, lastSyncAt: 0, firstSyncDone: false, deviceName: '' });
   const blankBase = () => ({ members: {}, entries: {}, ver: {} });
   const read = (k, fallback) => { try { const raw = localStorage.getItem(k); return raw ? Object.assign(fallback(), JSON.parse(raw)) : fallback(); } catch (e) { return fallback(); } };
   const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* storage full or blocked: sync still works in memory */ } };
@@ -24,17 +24,73 @@
   let base = read(BASE_KEY, blankBase);
   let adapter = null;
   let syncTimer = null;
-  let pollTimer = null;
+  let statusTimer = null;
+  let statusMode = 'offline';
+  let statusText = 'Saved on this device';
   let current = null;          /* promise of the sync in flight */
   let again = false;           /* a change arrived while syncing */
   let applying = false;        /* true while we hand remote rows to the app (suppresses echo) */
   let allowMassDelete = false;
+  let hiddenAt = 0;
+
+  /* Realtime WebSocket state */
+  let rtSocket = null;
+  let rtHeartbeat = null;
+  let rtReconnectTimer = null;
+  let rtSyncTimer = null;
+  let rtRef = 0;
+  let rtRetries = 0;
+  let rtJoined = false;
+  let rtPendingEvents = [];
+  const RT_TOPIC = 'realtime:hl-ledger';
 
   const saveConfig = () => write(CFG_KEY, config);
   const saveBase = () => write(BASE_KEY, base);
   const isConnected = () => !!(config.url && config.refreshToken);
-  const setStatus = (text, cls) => { if (adapter && adapter.onStatus) adapter.onStatus(text, cls); };
   const fail = (code, message) => Object.assign(new Error(message), { code });
+
+  function formatRelativeSync(ts) {
+    if (!ts || !Number.isFinite(ts)) return 'Connected';
+    const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (sec < 10) return 'Synced just now';
+    if (sec < 60) return 'Synced a few seconds ago';
+    const min = Math.floor(sec / 60);
+    if (min < 5) return 'Synced a few minutes ago';
+    if (min < 60) return 'Synced ' + min + ' minutes ago';
+    const hr = Math.floor(min / 60);
+    if (hr < 4) return 'Synced a few hours ago';
+    if (hr < 24) return 'Synced ' + hr + ' hours ago';
+    const days = Math.floor(hr / 24);
+    if (days === 1) return 'Synced yesterday';
+    if (days < 7) return 'Synced ' + days + ' days ago';
+    const weeks = Math.floor(days / 7);
+    return weeks === 1 ? 'Synced a week ago' : 'Synced ' + weeks + ' weeks ago';
+  }
+
+  function scheduleStatusTick() {
+    clearTimeout(statusTimer); statusTimer = null;
+    if (!isConnected() || statusMode !== 'online' || !config.lastSyncAt) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    const age = Date.now() - config.lastSyncAt;
+    const delay = age < 60000 ? 5000 : 30000;
+    statusTimer = setTimeout(() => {
+      if (statusMode === 'online' && isConnected()) {
+        setStatus(formatRelativeSync(config.lastSyncAt), 'online');
+      }
+    }, delay);
+  }
+
+  const setStatus = (text, cls) => {
+    statusMode = cls || 'offline';
+    statusText = text || '';
+    if (adapter && adapter.onStatus) adapter.onStatus(statusText, statusMode);
+    scheduleStatusTick();
+  };
+
+  function offlineStatusText() {
+    if (!config.lastSyncAt) return 'Offline — will sync';
+    return 'Offline — ' + formatRelativeSync(config.lastSyncAt).replace(/^Synced /, 'synced ');
+  }
 
   /* ---- canonical form: same data => same string, whatever the key order ---- */
   function canon(v) {
@@ -74,6 +130,9 @@
     config.accessToken = d.access_token; config.refreshToken = d.refresh_token;
     config.tokenExpiresAt = Date.now() + (d.expires_in || 3600) * 1000;
     saveConfig();
+    if (rtSocket && rtSocket.readyState === 1 && rtJoined) {
+      sendRt(RT_TOPIC, 'access_token', { access_token: config.accessToken });
+    }
     return config.accessToken;
   }
 
@@ -140,10 +199,157 @@
   }
 
   function disconnect() {
-    clearTimeout(syncTimer); clearInterval(pollTimer); syncTimer = pollTimer = null;
+    clearTimeout(syncTimer); clearTimeout(statusTimer); syncTimer = statusTimer = null;
+    closeRealtime();
     config = blankCfg(); base = blankBase();
     try { localStorage.removeItem(CFG_KEY); localStorage.removeItem(BASE_KEY); localStorage.removeItem(PREMERGE_KEY); } catch (e) { /* ignore */ }
     setStatus('Saved on this device', 'offline');
+  }
+
+  /* ---- Supabase Realtime (event-driven sync when database changes) ---- */
+  function sendRt(topic, event, payload) {
+    if (!rtSocket || rtSocket.readyState !== 1) return;
+    rtRef += 1;
+    try {
+      rtSocket.send(JSON.stringify({ topic, event, payload: payload || {}, ref: String(rtRef) }));
+    } catch (e) { /* ignore send failure */ }
+  }
+
+  function closeRealtime() {
+    clearInterval(rtHeartbeat); rtHeartbeat = null;
+    clearTimeout(rtReconnectTimer); rtReconnectTimer = null;
+    clearTimeout(rtSyncTimer); rtSyncTimer = null;
+    rtPendingEvents = [];
+    rtJoined = false;
+    if (rtSocket) {
+      const sock = rtSocket;
+      rtSocket = null;
+      try { sock.onopen = sock.onmessage = sock.onerror = sock.onclose = null; sock.close(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function isChangeAlreadyInBase(ev) {
+    if (!ev || !ev.record || typeof ev.record !== 'object') return false;
+    const rec = ev.record;
+    if (ev.table === 'entries') {
+      if (!rec.period || !rec.date || rec.version == null) return false;
+      const key = rec.period + '::' + rec.date;
+      if (rec.deleted) return base.entries[key] === undefined && base.ver[key] === rec.version;
+      return base.ver[key] === rec.version;
+    }
+    if (ev.table === 'members') {
+      if (!rec.id) return false;
+      const st = adapter && adapter.getState ? adapter.getState() : null;
+      const hasLocal = !!(st && (st.members || []).some((m) => m.id === rec.id));
+      if (rec.deleted) return base.members[rec.id] === undefined && !hasLocal;
+      return base.members[rec.id] === rec.name;
+    }
+    return false;
+  }
+
+  function flushRealtimeSync() {
+    rtSyncTimer = null;
+    if (!rtPendingEvents.length) return;
+    if (current) {
+      rtSyncTimer = setTimeout(flushRealtimeSync, 300);
+      return;
+    }
+    const events = rtPendingEvents.splice(0);
+    if (events.some((ev) => !isChangeAlreadyInBase(ev))) {
+      syncNow();
+    }
+  }
+
+  function scheduleRealtimeSync(data) {
+    rtPendingEvents.push(data);
+    clearTimeout(rtSyncTimer);
+    rtSyncTimer = setTimeout(flushRealtimeSync, 300);
+  }
+
+  function scheduleRealtimeReconnect() {
+    clearTimeout(rtReconnectTimer);
+    if (!isConnected() || !adapter) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    const delay = Math.min(30000, 2000 * Math.pow(2, rtRetries));
+    rtRetries = Math.min(rtRetries + 1, 5);
+    rtReconnectTimer = setTimeout(() => { connectRealtime(); }, delay);
+  }
+
+  async function connectRealtime() {
+    if (!isConnected() || !adapter || typeof WebSocket === 'undefined') return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    if (rtSocket && (rtSocket.readyState === 0 || rtSocket.readyState === 1)) return;
+    clearTimeout(rtReconnectTimer); rtReconnectTimer = null;
+    let token;
+    try {
+      token = await getAccessToken();
+    } catch (e) {
+      if (e && e.code !== 'AUTH') scheduleRealtimeReconnect();
+      return;
+    }
+    if (!isConnected() || (rtSocket && (rtSocket.readyState === 0 || rtSocket.readyState === 1))) return;
+    const wsUrl = config.url.replace(/^http/i, 'ws') + '/realtime/v1/websocket?apikey=' + encodeURIComponent(config.anonKey) + '&vsn=1.0.0';
+    let sock;
+    try {
+      sock = new WebSocket(wsUrl);
+    } catch (e) {
+      scheduleRealtimeReconnect();
+      return;
+    }
+    rtSocket = sock;
+    rtJoined = false;
+
+    sock.onopen = () => {
+      if (rtSocket !== sock) return;
+      sendRt(RT_TOPIC, 'phx_join', {
+        config: {
+          broadcast: { ack: false, self: false },
+          presence: { key: '' },
+          postgres_changes: [
+            { event: '*', schema: 'public', table: 'members' },
+            { event: '*', schema: 'public', table: 'entries' }
+          ]
+        },
+        access_token: token
+      });
+      clearInterval(rtHeartbeat);
+      rtHeartbeat = setInterval(() => {
+        if (rtSocket !== sock || sock.readyState !== 1) return;
+        if (config.tokenExpiresAt && config.tokenExpiresAt <= Date.now() + 60000) {
+          getAccessToken().catch(() => {});
+        }
+        sendRt('phoenix', 'heartbeat', {});
+      }, 25000);
+    };
+
+    sock.onmessage = (ev) => {
+      if (rtSocket !== sock) return;
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch (e) { return; }
+      if (!msg) return;
+      if (msg.event === 'phx_reply' && msg.topic === RT_TOPIC) {
+        if (msg.payload && msg.payload.status === 'ok') {
+          rtJoined = true;
+          rtRetries = 0;
+        }
+      } else if (msg.event === 'postgres_changes' && msg.payload && msg.payload.data) {
+        scheduleRealtimeSync(msg.payload.data);
+      }
+    };
+
+    sock.onerror = () => {
+      /* onclose handles cleanup & reconnect */
+    };
+
+    sock.onclose = () => {
+      if (rtSocket !== sock) return;
+      clearInterval(rtHeartbeat); rtHeartbeat = null;
+      rtSocket = null;
+      rtJoined = false;
+      scheduleRealtimeReconnect();
+    };
   }
 
   /* ---- pull ---- */
@@ -445,7 +651,7 @@
     if (!isConnected() || !adapter) return Promise.resolve(false);
     if (current) { again = true; return current; }
     if (adapter.canSync && !adapter.canSync()) { setStatus('Saved data needs recovery', 'error'); return Promise.resolve(false); }
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) { setStatus('Offline — will sync', 'offline'); return Promise.resolve(false); }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) { setStatus(offlineStatusText(), 'offline'); return Promise.resolve(false); }
     setStatus('Syncing…', 'syncing');
     current = (async () => {
       let ok = false;
@@ -453,25 +659,27 @@
         const first = !config.firstSyncDone;
         const r = await pull(first);
         if (r.declined) { setStatus('Choose how to merge — tap Sync now', 'error'); return false; }
-        if (r.skipped && first) { setStatus('Connected', 'online'); return false; }   /* never push before the first pull */
+        if (r.skipped && first) { setStatus(config.lastSyncAt ? formatRelativeSync(config.lastSyncAt) : 'Connected', 'online'); return false; }   /* never push before the first pull */
         if (r.changed && adapter.onSyncedToast) {
           adapter.onSyncedToast(first ? (r.conflicts ? 'Merged with cloud — ' + r.conflicts + ' day(s) combined' : 'Merged with cloud') : formatSyncSummary(r));
         }
         const pushRes = await push();
-        if (first) { config.firstSyncDone = true; saveConfig(); }
+        if (first) { config.firstSyncDone = true; }
+        config.lastSyncAt = Date.now();
+        saveConfig();
         if (pushRes && (pushRes.pushedMembers > 0 || pushRes.pushedDays > 0) && window.HLPush) {
           const parts = [];
           if (pushRes.pushedDays > 0) parts.push(pushRes.pushedDays + ' day' + (pushRes.pushedDays === 1 ? '' : 's'));
           if (pushRes.pushedMembers > 0) parts.push(pushRes.pushedMembers + ' member change' + (pushRes.pushedMembers === 1 ? '' : 's'));
           window.HLPush.notifySync('Updated ' + parts.join(' and ') + '.');
         }
-        setStatus('Synced just now', 'online'); ok = true;
+        setStatus(formatRelativeSync(config.lastSyncAt), 'online'); ok = true;
       } catch (err) {
         if (typeof console !== 'undefined') console.error('Sync error:', err);
         if (err.code === 'AUTH') setStatus('Session expired — reconnect', 'error');
         else if (err.code === 'SETUP') setStatus('Cloud needs the SQL schema update', 'error');
         else if (err.code === 'PAUSED') setStatus('Sync paused — local data looks empty', 'error');
-        else if (err.code === 'NET') setStatus('Offline — will retry', 'offline');
+        else if (err.code === 'NET') setStatus(offlineStatusText(), 'offline');
         else setStatus('Cloud error — will retry', 'error');
       }
       return ok;
@@ -491,19 +699,48 @@
   window.HLCloud = {
     attach(opt) {
       adapter = opt;
-      clearInterval(pollTimer); pollTimer = null;
+      closeRealtime();
+      clearTimeout(statusTimer); statusTimer = null;
       if (isConnected()) {
-        setStatus('Connected', 'online');
-        syncNow();
+        setStatus(config.lastSyncAt ? formatRelativeSync(config.lastSyncAt) : 'Connected', 'online');
+        const p = syncNow();
+        connectRealtime();
         if (window.HLPush) window.HLPush.syncSubscriptionMeta();
-        pollTimer = setInterval(() => { if (document.visibilityState === 'visible') syncNow(); }, 15000);
-      } else setStatus('Saved on this device', 'offline');
+        return p;
+      }
+      setStatus('Saved on this device', 'offline');
+      return Promise.resolve(false);
     },
     notifyChanged, signIn, disconnect, syncNow, pendingCount, rest, callFunction,
     allowMassDelete() { allowMassDelete = true; },
     getConfig() { return config; },
     isConnected
   };
-  window.addEventListener('online', () => { if (isConnected()) syncNow(); });
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && isConnected()) syncNow(); });
+  window.addEventListener('offline', () => {
+    closeRealtime();
+    if (isConnected()) setStatus(offlineStatusText(), 'offline');
+  });
+  window.addEventListener('online', () => {
+    if (!isConnected()) return;
+    connectRealtime();
+    syncNow();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!isConnected()) return;
+    if (document.visibilityState === 'hidden') {
+      hiddenAt = Date.now();
+      clearTimeout(statusTimer); statusTimer = null;
+      return;
+    }
+    if (statusMode === 'online' && config.lastSyncAt) {
+      setStatus(formatRelativeSync(config.lastSyncAt), 'online');
+    } else if (statusMode === 'offline') {
+      setStatus(offlineStatusText(), 'offline');
+    }
+    const wasAwayLong = hiddenAt && (Date.now() - hiddenAt > 30000);
+    hiddenAt = 0;
+    const needCatchup = !rtJoined || wasAwayLong;
+    connectRealtime();
+    if (needCatchup) syncNow();
+  });
 })();

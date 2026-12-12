@@ -7,7 +7,7 @@ const HOST = '0.0.0.0';
 const STATIC_DIR = path.join(__dirname, 'hostel-ledger-pwa');
 
 app.use((req, res, next) => {
-  if (req.path === '/' || req.path === '/index.html' || req.path === '/sw.js' || req.path === '/manifest.webmanifest') {
+  if (req.path === '/' || req.path === '/index.html' || req.path === '/sw.js' || req.path === '/manifest.webmanifest' || req.path.endsWith('.js') || req.path.endsWith('.css')) {
     res.setHeader('Cache-Control', 'no-cache');
   }
   if (req.path === '/manifest.webmanifest') {

@@ -75,6 +75,17 @@
           if (!hadController) { hadController = true; return; }
           if (!reloading) { reloading = true; location.reload(); }
         });
+        const applyUpdate = (worker) => {
+          if (!worker) return;
+          if (worker.state === 'activated') {
+            if (!reloading) { reloading = true; location.reload(); }
+            return;
+          }
+          try { worker.postMessage('SKIP_WAITING'); } catch (err) { /* ignore */ }
+          setTimeout(() => {
+            if (!reloading) { reloading = true; location.reload(); }
+          }, 800);
+        };
         const offer = (w) => {
           const worker = w || reg.waiting;
           if (!worker || !navigator.serviceWorker.controller || offeredWorker === worker) return;
@@ -84,7 +95,7 @@
             title: 'Update available',
             text: 'A new version of Hostel Ledger is ready. Your data stays as it is.',
             secondary: { label: 'Later' },
-            primary: { label: 'Update now', fn: () => worker.postMessage('SKIP_WAITING') }
+            primary: { label: 'Update now', fn: () => applyUpdate(reg.waiting || worker) }
           });
         };
         const watchInstalling = (w) => {

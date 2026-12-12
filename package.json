@@ -7,7 +7,7 @@
     "dev": "node server.js",
     "start": "node server.js",
     "build": "node -e \"console.log('Static site ready')\"",
-    "lint": "node --check server.js && node --check hostel-ledger-pwa/sw.js && node --check hostel-ledger-pwa/cloud.js && node --check hostel-ledger-pwa/push.js && node --check hostel-ledger-pwa/app.js && node --check hostel-ledger-pwa/pwa.js && node --check hostel-ledger-pwa/theme.js"
+    "lint": "node --check server.js && node --check hostel-ledger-pwa/sw.js && node --check hostel-ledger-pwa/cloud.js && node --check hostel-ledger-pwa/push.js && node --check hostel-ledger-pwa/app.js && node --check hostel-ledger-pwa/pwa.js && node --check hostel-ledger-pwa/theme.js && node --check hostel-ledger-pwa/xlsx-io.js && node --check hostel-ledger-pwa/pdf-export.js"
   },
   "dependencies": {
     "express": "^4.21.2"
