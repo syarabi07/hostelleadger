@@ -1488,7 +1488,7 @@
     const syncText = cloudConnected && cloudStatus.text ? cloudStatus.text : 'Connected';
     return `<h2>Cloud sync</h2><p>Keeps the same mess data on every hostel mate’s phone. It works offline and syncs when you’re back online.</p>
       ${cloudConnected ? `
-        <div class="setting-row"><div><strong>Status</strong><span class="val ${cloudStatusValClass(cloudStatus.cls)} js-cloud-status"><span class="js-cloud-status-text">${esc(syncText)}</span> · <span id="sb-connected-email">${esc(window.HLCloud.getConfig().email)}</span></span></div><button class="btn btn-quiet btn-sm" data-action="supabase-disconnect">${icon('unlink')}Disconnect</button></div>
+        <div class="setting-row setting-row-cloud-status"><div><strong>Status</strong><span class="val ${cloudStatusValClass(cloudStatus.cls)} js-cloud-status"><span class="js-cloud-status-text">${esc(syncText)}</span><span class="cloud-status-sep" aria-hidden="true"> · </span><span id="sb-connected-email">${esc(window.HLCloud.getConfig().email)}</span></span></div><button class="btn btn-quiet btn-sm" data-action="supabase-disconnect">${icon('unlink')}Disconnect</button></div>
         <div class="setting-row"><div><strong>Manual sync</strong><span>Push/pull latest updates.</span></div><button class="btn btn-primary btn-sm" data-action="supabase-sync">${icon('sync')}Sync now</button></div>
       ` : `
         <form id="supabase-form" class="supabase-form">
@@ -2382,9 +2382,9 @@
         const ok = await askConfirm({
           title: 'Erase all data?',
           message: 'This removes every member figure and period saved in this browser. It can’t be undone. Download a backup first if unsure.' + (cloudOn ? ' Cloud sync will be switched off on this device; the shared cloud copy is kept.' : ''),
-          confirmLabel: 'Erase everything',
+          confirmLabel: 'Erase',
           confirmIcon: 'trash',
-          iconOnlyConfirm: true,
+          iconOnlyConfirm: false,
           danger: true,
           confirmationText: 'Hostel Ledger',
           confirmationPrompt: 'Type Hostel Ledger to confirm starting over.',
