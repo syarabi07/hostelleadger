@@ -946,7 +946,7 @@
       ${storageLoadError ? `<div class="alert bad">${icon('alert')}<div class="grow"><b>Saved data could not be read.</b> The original data has not been overwritten. Download a copy before restoring a valid backup.</div><button class="btn btn-quiet btn-sm" data-action="download-recovery-copy">Download original data</button></div>` : ''}
       <section class="card appearance"><div class="setting-row setting-row-compact"><div><strong>Theme</strong><span>Follow your device or pick one.</span></div><div class="seg" role="group" aria-label="Theme">${['system', 'light', 'dark'].map((v) => `<button type="button" data-theme-set="${v}" aria-pressed="${hlTheme.get() === v}">${v[0].toUpperCase() + v.slice(1)}</button>`).join('')}</div></div></section>
       <section class="settings-grid">
-        <article class="card"><h2>Cloud sync</h2><p>Keeps the same mess data on every hostel mate’s phone. It works offline and syncs when you’re back online.</p>
+        <article class="card settings-card-cloud"><h2>Cloud sync</h2><p>Keeps the same mess data on every hostel mate’s phone. It works offline and syncs when you’re back online.</p>
           ${cloudConnected ? `
             <div class="setting-row"><div><strong>Status</strong><span class="val val-ok">${esc(syncText)} · ${esc(window.HLCloud.getConfig().email)}</span></div><button class="btn btn-quiet btn-sm" data-action="supabase-disconnect">Disconnect</button></div>
             <div class="setting-row"><div><strong>Manual sync</strong><span>Push/pull latest updates.</span></div><button class="btn btn-primary btn-sm" data-action="supabase-sync">Sync now</button></div>
