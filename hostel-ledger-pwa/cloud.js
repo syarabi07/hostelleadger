@@ -1,0 +1,483 @@
+/* Hostel Ledger - Supabase cloud sync (plain fetch client, offline-first).
+   Local data stays the source of truth; this module mirrors it to Supabase.
+   Rules:
+   - "Newest" is decided only by the SERVER's updated_at, never by this device's clock.
+   - The pull cursor is the newest server timestamp seen, minus a 5 s safety overlap.
+   - base = what this device last confirmed in sync (per member / per day). Push = current vs base.
+   - Pulled rows never overwrite a day or member that has an unpushed local edit.
+   - Entries are compared by canonical JSON, so Postgres jsonb key re-ordering can't cause re-uploads. */
+(function () {
+  'use strict';
+  const CFG_KEY = 'hostelLedgerCloud_v1';
+  const BASE_KEY = 'hostelLedgerCloud_base_v2';
+  const PREMERGE_KEY = 'hostelLedgerCloud_premerge_v1';
+  const EPOCH = '1970-01-01T00:00:00.000Z';
+  const OVERLAP_MS = 5000;
+  const PAGE = 1000;
+
+  const blankCfg = () => ({ url: '', anonKey: '', email: '', accessToken: '', refreshToken: '', tokenExpiresAt: 0, lastPull: EPOCH, firstSyncDone: false, deviceName: '' });
+  const blankBase = () => ({ members: {}, entries: {}, ver: {} });
+  const read = (k, fallback) => { try { const raw = localStorage.getItem(k); return raw ? Object.assign(fallback(), JSON.parse(raw)) : fallback(); } catch (e) { return fallback(); } };
+  const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* storage full or blocked: sync still works in memory */ } };
+
+  let config = read(CFG_KEY, blankCfg);
+  let base = read(BASE_KEY, blankBase);
+  let adapter = null;
+  let syncTimer = null;
+  let pollTimer = null;
+  let current = null;          /* promise of the sync in flight */
+  let again = false;           /* a change arrived while syncing */
+  let applying = false;        /* true while we hand remote rows to the app (suppresses echo) */
+  let allowMassDelete = false;
+
+  const saveConfig = () => write(CFG_KEY, config);
+  const saveBase = () => write(BASE_KEY, base);
+  const isConnected = () => !!(config.url && config.refreshToken);
+  const setStatus = (text, cls) => { if (adapter && adapter.onStatus) adapter.onStatus(text, cls); };
+  const fail = (code, message) => Object.assign(new Error(message), { code });
+
+  /* ---- canonical form: same data => same string, whatever the key order ---- */
+  function canon(v) {
+    if (Array.isArray(v)) return v.map(canon);
+    if (v && typeof v === 'object') { const o = {}; Object.keys(v).sort().forEach((k) => { o[k] = canon(v[k]); }); return o; }
+    return v;
+  }
+  const sj = (v) => JSON.stringify(canon(v));
+
+  function snapshot(state) {
+    const members = {};
+    (state.members || []).forEach((m) => { members[m.id] = m.name; });
+    const entries = {};
+    for (const [period, po] of Object.entries(state.periods || {})) {
+      for (const [date, e] of Object.entries((po && po.entries) || {})) entries[period + '::' + date] = sj(e);
+    }
+    return { members, entries };
+  }
+
+  /* Supabase returns e.g. 2026-12-12T10:00:01.123456+00:00 - keep 3 decimals so every browser can parse it. */
+  const parseTs = (s) => Date.parse(String(s).replace(/(\.\d{3})\d+/, '$1'));
+
+  /* ---- auth + REST ---- */
+  async function getAccessToken() {
+    if (!config.refreshToken) throw fail('AUTH', 'Not authenticated');
+    if (config.accessToken && config.tokenExpiresAt > Date.now() + 60000) return config.accessToken;
+    let res;
+    try {
+      res = await fetch(config.url + '/auth/v1/token?grant_type=refresh_token', {
+        method: 'POST', headers: { apikey: config.anonKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: config.refreshToken })
+      });
+    } catch (e) { throw fail('NET', 'Cloud unreachable'); }
+    if (res.status === 400 || res.status === 401 || res.status === 403) throw fail('AUTH', 'Session expired. Please reconnect in Settings.');
+    if (!res.ok) throw fail('NET', 'Cloud error ' + res.status);
+    const d = await res.json();
+    config.accessToken = d.access_token; config.refreshToken = d.refresh_token;
+    config.tokenExpiresAt = Date.now() + (d.expires_in || 3600) * 1000;
+    saveConfig();
+    return config.accessToken;
+  }
+
+  async function rest(path, options, retried) {
+    const token = await getAccessToken();
+    let res;
+    try {
+      res = await fetch(config.url + path, Object.assign({}, options, {
+        headers: Object.assign({ apikey: config.anonKey, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, (options && options.headers) || {})
+      }));
+    } catch (e) { throw fail('NET', 'Cloud unreachable'); }
+    if (res.status === 401 && !retried) { config.tokenExpiresAt = 0; return rest(path, options, true); }
+    if (!res.ok) throw fail(res.status === 401 ? 'AUTH' : 'HTTP', 'Supabase error ' + res.status + ': ' + (await res.text().catch(() => '')));
+    const text = await res.text();
+    return text ? JSON.parse(text) : null;
+  }
+
+  async function signIn(url, anonKey, email, password, name) {
+    let clean = '';
+    try {
+      const parsed = new URL(String(url).trim());
+      const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+      if (parsed.protocol !== 'https:' && !(isLocal && parsed.protocol === 'http:')) {
+        throw new Error('Supabase URL must start with https://');
+      }
+      clean = parsed.origin;
+    } catch (e) {
+      throw fail('NET', e && e.message && e.message.includes('https://') ? e.message : 'Enter a valid Supabase Project URL (e.g. https://xyz.supabase.co).');
+    }
+    const cleanKey = String(anonKey || '').trim();
+    const cleanEmail = String(email || '').trim();
+    const rawPassword = String(password || '');
+    let res;
+    try {
+      res = await fetch(clean + '/auth/v1/token?grant_type=password', {
+        method: 'POST', headers: { apikey: cleanKey, 'Content-Type': 'application/json' }, body: JSON.stringify({ email: cleanEmail, password: rawPassword })
+      });
+    } catch (e) { throw fail('NET', 'Could not reach that Supabase URL.'); }
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw fail('AUTH', err.error_description || err.msg || 'Authentication failed');
+    }
+    const d = await res.json();
+    config = Object.assign(blankCfg(), { url: clean, anonKey: cleanKey, email: cleanEmail, deviceName: String(name || '').trim().slice(0, 32), accessToken: d.access_token, refreshToken: d.refresh_token, tokenExpiresAt: Date.now() + (d.expires_in || 3600) * 1000 });
+    base = blankBase();
+    saveConfig(); saveBase();
+    return true;
+  }
+
+  function disconnect() {
+    clearTimeout(syncTimer); clearInterval(pollTimer); syncTimer = pollTimer = null;
+    config = blankCfg(); base = blankBase();
+    try { localStorage.removeItem(CFG_KEY); localStorage.removeItem(BASE_KEY); localStorage.removeItem(PREMERGE_KEY); } catch (e) { /* ignore */ }
+    setStatus('Saved on this device', 'offline');
+  }
+
+  /* ---- pull ---- */
+  async function fetchAll(table, sinceIso) {
+    const rows = [];
+    for (let offset = 0; ; offset += PAGE) {
+      const page = await rest('/rest/v1/' + table + '?updated_at=gt.' + encodeURIComponent(sinceIso) + '&order=updated_at.asc&limit=' + PAGE + '&offset=' + offset);
+      rows.push.apply(rows, page || []);
+      if (!page || page.length < PAGE) return rows;
+    }
+  }
+
+  async function pull(first) {
+    if (adapter.isBusy && adapter.isBusy()) return { skipped: true };
+    const lastTs = parseTs(config.lastPull);
+    const since = (!Number.isFinite(lastTs) || config.lastPull === EPOCH)
+      ? EPOCH
+      : new Date(Math.max(0, lastTs - OVERLAP_MS)).toISOString();
+    const members = await fetchAll('members', since);
+    const entries = await fetchAll('entries', since);
+    let choice = 'theirs';
+    if (first) {
+      const days = firstClashes(entries);
+      if (days.length) {
+        const a = adapter.resolveFirstConnect ? await adapter.resolveFirstConnect({ days }) : 'theirs';
+        if (a !== 'mine' && a !== 'theirs') return { skipped: true, declined: true };     /* no answer: change nothing, ask again on the next sync */
+        choice = a;
+      }
+    }
+    const res = applyRemote(members, entries, first, choice);
+    let newest = (!Number.isFinite(lastTs) || config.lastPull === EPOCH) ? 0 : lastTs;
+    members.concat(entries).forEach((r) => { const t = parseTs(r.updated_at); if (Number.isFinite(t) && t > newest) newest = t; });
+    if (newest) { config.lastPull = new Date(newest).toISOString(); saveConfig(); }
+    return res;
+  }
+
+  /* Three-way merge of one day: base = last synced, local = this device, remote = cloud.
+     A field this device changed keeps the local value; every other field takes the cloud value. */
+  function mergeDay(b, l, r) {
+    const out = JSON.parse(JSON.stringify(r || {}));
+    b = b || {}; l = l || {};
+    for (const bag of ['meals', 'deposits']) {
+      const bb = b[bag] || {}, lb = l[bag] || {}; out[bag] = Object.assign({}, (r && r[bag]) || {});
+      new Set(Object.keys(bb).concat(Object.keys(lb))).forEach((k) => {
+        if (sj(lb[k]) !== sj(bb[k])) { if (lb[k] === undefined) delete out[bag][k]; else out[bag][k] = lb[k]; }
+      });
+    }
+    for (const f of ['extra', 'expense']) if (sj(l[f]) !== sj(b[f])) out[f] = l[f];
+    if (sj(l.withdrawals) !== sj(b.withdrawals)) out.withdrawals = l.withdrawals;
+    return out;
+  }
+
+  /* Fields where this device AND the cloud both changed the same thing to different values. */
+  function diffConflicts(b, l, r, members) {
+    const items = [], nm = (id) => ((members || []).find((m) => m.id === id) || {}).name || 'member';
+    b = b || {}; l = l || {}; r = r || {};
+    const clash = (bv, lv, rv) => sj(lv) !== sj(bv) && sj(rv) !== sj(bv) && sj(lv) !== sj(rv);
+    for (const bag of ['meals', 'deposits']) {
+      const bb = b[bag] || {}, lb = l[bag] || {}, rb = r[bag] || {};
+      new Set(Object.keys(bb).concat(Object.keys(lb), Object.keys(rb))).forEach((k) => {
+        if (clash(bb[k], lb[k], rb[k])) items.push({ bag, id: k, label: nm(k) + (bag === 'meals' ? ' meals' : ' deposit'), mine: lb[k] || 0, theirs: rb[k] || 0 });
+      });
+    }
+    for (const f of ['extra', 'expense']) if (clash(b[f], l[f], r[f])) items.push({ bag: f, label: f === 'extra' ? 'Extra deposit' : 'Kitchen expense', mine: l[f] || 0, theirs: r[f] || 0 });
+    const sum = (w) => (w || []).reduce((n, x) => n + (Number(x.amount) || 0), 0);
+    if (clash(b.withdrawals, l.withdrawals, r.withdrawals)) items.push({ bag: 'withdrawals', label: 'Cash withdrawals', mine: sum(l.withdrawals), theirs: sum(r.withdrawals) });
+    return items;
+  }
+  function takeTheirs(local, remote, items) {
+    const out = JSON.parse(JSON.stringify(local));
+    items.forEach((i) => {
+      if (i.bag === 'meals' || i.bag === 'deposits') { out[i.bag] = out[i.bag] || {}; const v = (remote[i.bag] || {})[i.id]; if (v === undefined) delete out[i.bag][i.id]; else out[i.bag][i.id] = v; }
+      else out[i.bag] = remote[i.bag];
+    });
+    return out;
+  }
+  function applyDay(period, date, data) {
+    const next = JSON.parse(JSON.stringify(adapter.getState()));
+    next.periods = next.periods || {}; if (!next.periods[period]) next.periods[period] = { entries: {} };
+    next.periods[period].entries = next.periods[period].entries || {};
+    next.periods[period].entries[date] = data;
+    applying = true; try { adapter.applyRemote(next); } finally { applying = false; }
+  }
+  const who = () => config.deviceName || 'User';
+
+  /* A push was refused because the cloud has a newer version of the day: merge, ask only when the same figure clashes. */
+  async function resolveConflicts(list) {
+    let resolved = 0; const others = new Set();
+    for (const { x, row } of list) {
+      const k = x.period + '::' + x.date;
+      if (x.deleted || row.deleted) {                                        /* delete vs edit: the edit survives */
+        base.ver[k] = row.version;
+        if (x.deleted && !row.deleted) { applyDay(x.period, x.date, row.data); base.entries[k] = sj(row.data); }
+        resolved++; continue;
+      }
+      const bd = base.entries[k] ? JSON.parse(base.entries[k]) : {};
+      const items = diffConflicts(bd, x.data, row.data, adapter.getState().members);
+      let local = x.data;
+      if (items.length) {
+        const keepMine = adapter.resolveConflict ? await adapter.resolveConflict({ period: x.period, date: x.date, by: row.updated_by || 'someone else', items }) : false;
+        if (keepMine === null || keepMine === undefined) continue;           /* not now (a dialog is open): ask again next sync */
+        if (!keepMine) local = takeTheirs(local, row.data, items);
+      }
+      applyDay(x.period, x.date, mergeDay(bd, local, row.data));
+      base.ver[k] = row.version; resolved++;
+      if (row.updated_by) others.add(row.updated_by);
+    }
+    saveBase();
+    if (resolved && adapter.onSyncedToast) adapter.onSyncedToast('Your edit was combined with changes from ' + (others.size ? Array.from(others).join(', ') : 'another phone') + ' (' + resolved + ' day' + (resolved === 1 ? '' : 's') + ')');
+    return resolved;
+  }
+
+  /* First connect: days that exist on this phone AND in the cloud with a different figure for the same thing. */
+  function firstClashes(remoteEntries) {
+    const st = adapter.getState(), out = [];
+    for (const r of remoteEntries) {
+      if (r.deleted) continue;
+      const l = st.periods && st.periods[r.period] && st.periods[r.period].entries && st.periods[r.period].entries[r.date];
+      if (!l || sj(l) === sj(r.data)) continue;
+      const items = diffConflicts({}, l, r.data, st.members);
+      if (items.length) out.push({ period: r.period, date: r.date, items });
+    }
+    return out;
+  }
+
+  function applyRemote(remoteMembers, remoteEntries, first, choice) {
+    const st = adapter.getState();
+    const cur = snapshot(st);
+    const next = JSON.parse(JSON.stringify(st));
+    next.periods = next.periods || {};
+    let changed = false, conflicts = 0, added = 0, updated = 0, deleted = 0, membersChanged = 0, merged = 0;
+    const whoSet = new Set(), memberNotes = [];
+    const noteWho = (r) => { if (r.updated_by) whoSet.add(r.updated_by); };
+    const touchedM = [], touchedE = [], verUpd = {};
+
+    const byId = new Map((next.members || []).map((m) => [m.id, m]));
+    if (first && !Object.keys(cur.entries).length) {
+      const liveRemote = new Set(remoteMembers.filter((r) => !r.deleted).map((r) => r.id));
+      if (liveRemote.size) for (const id of Array.from(byId.keys())) if (!liveRemote.has(id)) { byId.delete(id); changed = true; membersChanged++; }
+    }
+    for (const r of remoteMembers) {
+      if (!first && cur.members[r.id] !== base.members[r.id]) continue;      /* unpushed local change wins */
+      const prev = byId.get(r.id);
+      if (r.deleted) { if (byId.delete(r.id)) { changed = true; membersChanged++; if (prev) memberNotes.push(prev.name + ' removed'); } }
+      else if (!prev || prev.name !== r.name) { byId.set(r.id, { id: r.id, name: r.name }); changed = true; membersChanged++; memberNotes.push(prev ? prev.name + ' renamed to ' + r.name : r.name + ' added'); }
+      touchedM.push(r.id);
+    }
+    if (byId.size) next.members = Array.from(byId.values());
+
+    for (const r of remoteEntries) {
+      const key = r.period + '::' + r.date;
+      if (r.version != null) verUpd[key] = r.version;
+      if (!first && cur.entries[key] !== base.entries[key]) {                 /* this device has an unpushed edit: merge field by field */
+        const bdat = base.entries[key] ? JSON.parse(base.entries[key]) : {};
+        const ldat = next.periods[r.period] && next.periods[r.period].entries && next.periods[r.period].entries[r.date];
+        if (!r.deleted && sj(r.data) !== base.entries[key] && diffConflicts(bdat, ldat, r.data, next.members).length) { delete verUpd[key]; continue; }   /* same figure changed on both sides: ask at push */
+        if (!r.deleted && sj(r.data) !== base.entries[key]) {
+          const m = mergeDay(bdat, ldat, r.data);
+          if (!next.periods[r.period]) next.periods[r.period] = { entries: {} };
+          if (!next.periods[r.period].entries) next.periods[r.period].entries = {};
+          next.periods[r.period].entries[r.date] = m; merged++; changed = true; noteWho(r);
+        }
+        continue;
+      }
+      if (r.deleted) {
+        if (cur.entries[key] !== undefined && next.periods[r.period] && next.periods[r.period].entries) {
+          delete next.periods[r.period].entries[r.date];
+          changed = true;
+          deleted++; noteWho(r);
+        }
+      } else if (cur.entries[key] !== sj(r.data)) {
+        if (!next.periods[r.period]) next.periods[r.period] = { entries: {} };
+        if (!next.periods[r.period].entries) next.periods[r.period].entries = {};
+        let put = r.data, pending = false;
+        const localDay = next.periods[r.period].entries[r.date];
+        if (first && localDay) {                                              /* combine both sides; where a figure clashes, use the person's choice */
+          const items = diffConflicts({}, localDay, r.data, next.members);
+          put = mergeDay({}, choice === 'mine' ? localDay : takeTheirs(localDay, r.data, items), r.data);
+          pending = sj(put) !== sj(r.data);                                   /* has figures the cloud lacks: still needs uploading */
+          if (items.length) conflicts++;
+        }
+        next.periods[r.period].entries[r.date] = put;
+        if (cur.entries[key] !== undefined) { if (!first) { updated++; noteWho(r); } } else { added++; if (!first) noteWho(r); }
+        changed = true;
+        if (pending) continue;
+      }
+      touchedE.push(key);
+    }
+
+    const dupNames = [];
+    {
+      const keep = new Map(), drop = new Map();
+      (next.members || []).forEach((m) => {
+        const k = String(m.name).trim().toLowerCase(), cur0 = keep.get(k);
+        if (!cur0) keep.set(k, m);
+        else { const a = cur0.id <= m.id ? cur0 : m, b = a === cur0 ? m : cur0; keep.set(k, a); drop.set(b.id, a.id); dupNames.push(a.name); }
+      });
+      if (drop.size) {
+        next.members = next.members.filter((m) => !drop.has(m.id));
+        for (const po of Object.values(next.periods)) for (const e of Object.values((po && po.entries) || {})) {
+          for (const bag of ['meals', 'deposits']) for (const [from, to] of drop) {
+            if (e[bag] && e[bag][from] !== undefined) { if (e[bag][to] === undefined) e[bag][to] = e[bag][from]; delete e[bag][from]; }
+          }
+          (e.withdrawals || []).forEach((w) => { if (drop.has(w.takenBy)) w.takenBy = drop.get(w.takenBy); });
+        }
+        changed = true; membersChanged++;
+      }
+    }
+    if (changed) {
+      if (first) write(PREMERGE_KEY, st);                                    /* rollback copy of this device before the first merge */
+      applying = true;
+      try { adapter.applyRemote(next); } finally { applying = false; }
+    }
+    /* Record as "in sync" only the keys we just reconciled, using what the app really holds now (after its own normalising). */
+    const after = snapshot(adapter.getState());
+    Object.keys(verUpd).forEach((k) => { base.ver[k] = verUpd[k]; });
+    touchedM.forEach((id) => { if (after.members[id] !== undefined) base.members[id] = after.members[id]; else delete base.members[id]; });
+    touchedE.forEach((k) => { if (after.entries[k] !== undefined) base.entries[k] = after.entries[k]; else delete base.entries[k]; });
+    saveBase();
+    return { changed, conflicts, added, updated, deleted, membersChanged, merged, dupNames, who: Array.from(whoSet), memberNotes };
+  }
+
+  /* ---- push ---- */
+  async function push(retry) {
+    retry = retry || 0;
+    const st = adapter.getState();
+    const cur = snapshot(st);
+    const mUp = [];
+    for (const m of st.members || []) if (base.members[m.id] !== m.name) mUp.push({ id: m.id, name: m.name, deleted: false });
+    for (const id of Object.keys(base.members)) if (cur.members[id] === undefined) mUp.push({ id, name: base.members[id], deleted: true });
+
+    const eUp = [];
+    for (const [period, po] of Object.entries(st.periods || {})) {
+      for (const [date, e] of Object.entries((po && po.entries) || {})) {
+        const key = period + '::' + date;
+        /* deep copy + signature taken NOW, so an edit typed while the request is in flight can't be marked as sent */
+        if (base.entries[key] !== cur.entries[key]) eUp.push({ period, date, data: JSON.parse(JSON.stringify(e)), deleted: false, sig: cur.entries[key] });
+      }
+    }
+    for (const key of Object.keys(base.entries)) {
+      if (cur.entries[key] === undefined) { const [period, date] = key.split('::'); eUp.push({ period, date, data: {}, deleted: true }); }
+    }
+
+    const deletes = eUp.filter((x) => x.deleted).length;
+    const baseDays = Object.keys(base.entries).length;
+    if (deletes > 0 && !allowMassDelete && !Object.keys(cur.entries).length && baseDays > 3) throw fail('PAUSED', 'Sync paused: this device has no days but the cloud has ' + baseDays);
+
+    if (mUp.length) {
+      await rest('/rest/v1/members?on_conflict=id', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify(mUp) });
+      mUp.forEach((m) => { if (m.deleted) delete base.members[m.id]; else base.members[m.id] = m.name; });
+      saveBase();
+    }
+    const conflicts = [];
+    for (let i = 0; i < eUp.length; i += 200) {
+      const chunk = eUp.slice(i, i + 200);
+      let out;
+      try {
+        out = await rest('/rest/v1/rpc/save_days', { method: 'POST', body: JSON.stringify({ p_by: who(), p_rows: chunk.map((x) => ({ period: x.period, date: x.date, data: x.data, deleted: x.deleted, base_version: base.ver[x.period + '::' + x.date] == null ? null : base.ver[x.period + '::' + x.date] })) }) });
+      } catch (e) { if (e.code === 'HTTP' && /error 404/.test(e.message)) throw fail('SETUP', 'Run supabase-v2-migration.sql'); throw e; }
+      chunk.forEach((x, n) => {
+        const o = out[n], k = x.period + '::' + x.date;
+        if (o && o.ok) { if (x.deleted) delete base.entries[k]; else base.entries[k] = x.sig; base.ver[k] = o.version; }
+        else if (o) conflicts.push({ x, row: o.row });
+      });
+      saveBase();                                                            /* only what was actually accepted is marked synced */
+    }
+    if (conflicts.length && retry < 2 && (await resolveConflicts(conflicts)) > 0) return push(retry + 1);
+    allowMassDelete = false;
+  }
+
+  function pendingCount() {
+    if (!adapter || !isConnected()) return 0;
+    const cur = snapshot(adapter.getState()); let n = 0;
+    Object.keys(cur.entries).forEach((k) => { if (base.entries[k] !== cur.entries[k]) n++; });
+    Object.keys(base.entries).forEach((k) => { if (cur.entries[k] === undefined) n++; });
+    Object.keys(cur.members).forEach((k) => { if (base.members[k] !== cur.members[k]) n++; });
+    Object.keys(base.members).forEach((k) => { if (cur.members[k] === undefined) n++; });
+    return n;
+  }
+
+  function formatSyncSummary(r) {
+    const parts = [];
+    if (r.dupNames && r.dupNames.length) return r.dupNames.join(', ') + ' is already added. The duplicate was merged.';
+    if (r.added) parts.push(r.added + ' day' + (r.added === 1 ? '' : 's') + ' added');
+    if (r.updated) parts.push(r.updated + ' day' + (r.updated === 1 ? '' : 's') + ' edited');
+    if (r.deleted) parts.push(r.deleted + ' day' + (r.deleted === 1 ? '' : 's') + ' deleted');
+    if (r.merged) parts.push(r.merged + ' day' + (r.merged === 1 ? '' : 's') + ' merged with your edits');
+    if (r.memberNotes && r.memberNotes.length) parts.push('members: ' + r.memberNotes.slice(0, 3).join('; ') + (r.memberNotes.length > 3 ? ' …+' + (r.memberNotes.length - 3) : ''));
+    else if (r.membersChanged) parts.push('members updated');
+    const from = r.who && r.who.length ? ' from ' + r.who.join(', ') : '';
+    return parts.length ? 'Cloud update' + from + ': ' + parts.join(', ') : 'Updated from cloud';
+  }
+
+  /* ---- orchestration ---- */
+  function syncNow() {
+    if (!isConnected() || !adapter) return Promise.resolve(false);
+    if (current) { again = true; return current; }
+    if (adapter.canSync && !adapter.canSync()) { setStatus('Saved data needs recovery', 'error'); return Promise.resolve(false); }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) { setStatus('Offline — will sync', 'offline'); return Promise.resolve(false); }
+    setStatus('Syncing…', 'syncing');
+    current = (async () => {
+      let ok = false;
+      try {
+        const first = !config.firstSyncDone;
+        const r = await pull(first);
+        if (r.declined) { setStatus('Choose how to merge — tap Sync now', 'error'); return false; }
+        if (r.skipped && first) { setStatus('Connected', 'online'); return false; }   /* never push before the first pull */
+        if (r.changed && adapter.onSyncedToast) {
+          adapter.onSyncedToast(first ? (r.conflicts ? 'Merged with cloud — ' + r.conflicts + ' day(s) combined' : 'Merged with cloud') : formatSyncSummary(r));
+        }
+        await push();
+        if (first) { config.firstSyncDone = true; saveConfig(); }
+        setStatus('Synced just now', 'online'); ok = true;
+      } catch (err) {
+        if (typeof console !== 'undefined') console.error('Sync error:', err);
+        if (err.code === 'AUTH') setStatus('Session expired — reconnect', 'error');
+        else if (err.code === 'SETUP') setStatus('Cloud needs the v2 SQL update', 'error');
+        else if (err.code === 'PAUSED') setStatus('Sync paused — local data looks empty', 'error');
+        else if (err.code === 'NET') setStatus('Offline — will retry', 'offline');
+        else setStatus('Cloud error — will retry', 'error');
+      }
+      return ok;
+    })().finally(() => {
+      current = null;
+      if (again) { again = false; notifyChanged(); }
+    });
+    return current;
+  }
+
+  function notifyChanged() {
+    if (applying || !isConnected()) return;
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(syncNow, 100);   /* push right after an edit; the short delay only merges edits made in the same moment */
+  }
+
+  window.HLCloud = {
+    attach(opt) {
+      adapter = opt;
+      clearInterval(pollTimer); pollTimer = null;
+      if (isConnected()) {
+        setStatus('Connected', 'online');
+        syncNow();
+        pollTimer = setInterval(() => { if (document.visibilityState === 'visible') syncNow(); }, 15000);
+      } else setStatus('Saved on this device', 'offline');
+    },
+    notifyChanged, signIn, disconnect, syncNow, pendingCount,
+    allowMassDelete() { allowMassDelete = true; },
+    getConfig() { return config; },
+    isConnected
+  };
+  window.addEventListener('online', () => { if (isConnected()) syncNow(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && isConnected()) syncNow(); });
+})();
