@@ -779,11 +779,13 @@
       setTextChanged(balVal, money(s.balanceInHand), animate);
     }
 
+    const totalNetPaid = round3(s.totalDeposits - s.totalCashTaken);
     setTextChanged($('#ov-kpi-rate-val'), money(s.mealRate, true), animate);
     setTextChanged($('#ov-kpi-rate-foot'), `${num(s.totalMeals)} meals · ${state.members.length} members`, animate);
     setTextChanged($('#ov-kpi-exp-val'), money(s.totalExpense), animate);
     setTextChanged($('#ov-kpi-exp-foot'), `${money(s.totalExpense / s.days.length)} per day`, animate);
-    setTextChanged($('#ov-kpi-dep-val'), money(s.totalDeposits), animate);
+    setTextChanged($('#ov-kpi-dep-val'), money(totalNetPaid), animate);
+    setTextChanged($('#ov-kpi-dep-foot'), 'After withdrawals', animate);
     setTextChanged($('#ov-kpi-wd-val'), money(s.totalCashTaken), animate);
     setTextChanged($('#ov-kpi-wd-foot'), `${money(s.sharedCashTaken)} shared / other`, animate);
 
