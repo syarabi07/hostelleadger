@@ -726,7 +726,7 @@
       <section class="kpi-grid" aria-label="Period financial summary">
         <article class="kpi"><div class="kpi-label">Meal rate</div><div class="kpi-value" id="ov-kpi-rate-val">${money(s.mealRate, true)}</div><div class="kpi-foot" id="ov-kpi-rate-foot">${num(s.totalMeals)} meals · ${state.members.length} members</div></article>
         <article class="kpi"><div class="kpi-label">Total expense</div><div class="kpi-value" id="ov-kpi-exp-val">${money(s.totalExpense)}</div><div class="kpi-foot" id="ov-kpi-exp-foot">${money(s.totalExpense / s.days.length)} per day</div></article>
-        <article class="kpi"><div class="kpi-label">${responsiveLabel('Gross deposits', 'Deposits')}</div><div class="kpi-value" id="ov-kpi-dep-val">${money(s.totalDeposits)}</div><div class="kpi-foot">Before withdrawals</div></article>
+        <article class="kpi"><div class="kpi-label">${responsiveLabel('Gross deposits', 'Deposits')}</div><div class="kpi-value" id="ov-kpi-dep-val">${money(totalNetPaid)}</div><div class="kpi-foot" id="ov-kpi-dep-foot">After withdrawals</div></article>
         <article class="kpi"><div class="kpi-label">Cash withdrawn</div><div class="kpi-value" id="ov-kpi-wd-val">${money(s.totalCashTaken)}</div><div class="kpi-foot" id="ov-kpi-wd-foot">${money(s.sharedCashTaken)} shared / other</div></article>
       </section>
       <div id="ov-starter">${starterHtml}</div>
