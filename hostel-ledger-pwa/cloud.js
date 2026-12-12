@@ -91,6 +91,22 @@
     return text ? JSON.parse(text) : null;
   }
 
+  async function callFunction(fnPath, options, retried) {
+    const token = await getAccessToken();
+    let res;
+    try {
+      res = await fetch(config.url + '/functions/v1/' + fnPath, Object.assign({}, options, {
+        headers: Object.assign({ apikey: config.anonKey, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, (options && options.headers) || {})
+      }));
+    } catch (e) { throw fail('NET', 'Cloud unreachable'); }
+    if (res.status === 401 && !retried) { config.tokenExpiresAt = 0; return callFunction(fnPath, options, true); }
+    const text = await res.text().catch(() => '');
+    let parsed = null;
+    try { parsed = text ? JSON.parse(text) : null; } catch (e) { parsed = null; }
+    if (!res.ok) throw fail(res.status === 401 ? 'AUTH' : 'HTTP', (parsed && parsed.error) || ('Edge Function error ' + res.status));
+    return parsed;
+  }
+
   async function signIn(url, anonKey, email, password, name) {
     let clean = '';
     try {
@@ -375,10 +391,12 @@
     const baseDays = Object.keys(base.entries).length;
     if (deletes > 0 && !allowMassDelete && !Object.keys(cur.entries).length && baseDays > 3) throw fail('PAUSED', 'Sync paused: this device has no days but the cloud has ' + baseDays);
 
+    let pushedMembers = 0, pushedDays = 0;
     if (mUp.length) {
       await rest('/rest/v1/members?on_conflict=id', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify(mUp) });
       mUp.forEach((m) => { if (m.deleted) delete base.members[m.id]; else base.members[m.id] = m.name; });
       saveBase();
+      pushedMembers = mUp.length;
     }
     const conflicts = [];
     for (let i = 0; i < eUp.length; i += 200) {
@@ -386,16 +404,17 @@
       let out;
       try {
         out = await rest('/rest/v1/rpc/save_days', { method: 'POST', body: JSON.stringify({ p_by: who(), p_rows: chunk.map((x) => ({ period: x.period, date: x.date, data: x.data, deleted: x.deleted, base_version: base.ver[x.period + '::' + x.date] == null ? null : base.ver[x.period + '::' + x.date] })) }) });
-      } catch (e) { if (e.code === 'HTTP' && /error 404/.test(e.message)) throw fail('SETUP', 'Run supabase-v2-migration.sql'); throw e; }
+      } catch (e) { if (e.code === 'HTTP' && /error 404/.test(e.message)) throw fail('SETUP', 'Run supabase/schema.sql'); throw e; }
       chunk.forEach((x, n) => {
         const o = out[n], k = x.period + '::' + x.date;
-        if (o && o.ok) { if (x.deleted) delete base.entries[k]; else base.entries[k] = x.sig; base.ver[k] = o.version; }
+        if (o && o.ok) { if (x.deleted) delete base.entries[k]; else base.entries[k] = x.sig; base.ver[k] = o.version; pushedDays++; }
         else if (o) conflicts.push({ x, row: o.row });
       });
       saveBase();                                                            /* only what was actually accepted is marked synced */
     }
     if (conflicts.length && retry < 2 && (await resolveConflicts(conflicts)) > 0) return push(retry + 1);
     allowMassDelete = false;
+    return { pushedMembers, pushedDays };
   }
 
   function pendingCount() {
@@ -438,13 +457,19 @@
         if (r.changed && adapter.onSyncedToast) {
           adapter.onSyncedToast(first ? (r.conflicts ? 'Merged with cloud — ' + r.conflicts + ' day(s) combined' : 'Merged with cloud') : formatSyncSummary(r));
         }
-        await push();
+        const pushRes = await push();
         if (first) { config.firstSyncDone = true; saveConfig(); }
+        if (pushRes && (pushRes.pushedMembers > 0 || pushRes.pushedDays > 0) && window.HLPush) {
+          const parts = [];
+          if (pushRes.pushedDays > 0) parts.push(pushRes.pushedDays + ' day' + (pushRes.pushedDays === 1 ? '' : 's'));
+          if (pushRes.pushedMembers > 0) parts.push(pushRes.pushedMembers + ' member change' + (pushRes.pushedMembers === 1 ? '' : 's'));
+          window.HLPush.notifySync('Updated ' + parts.join(' and ') + '.');
+        }
         setStatus('Synced just now', 'online'); ok = true;
       } catch (err) {
         if (typeof console !== 'undefined') console.error('Sync error:', err);
         if (err.code === 'AUTH') setStatus('Session expired — reconnect', 'error');
-        else if (err.code === 'SETUP') setStatus('Cloud needs the v2 SQL update', 'error');
+        else if (err.code === 'SETUP') setStatus('Cloud needs the SQL schema update', 'error');
         else if (err.code === 'PAUSED') setStatus('Sync paused — local data looks empty', 'error');
         else if (err.code === 'NET') setStatus('Offline — will retry', 'offline');
         else setStatus('Cloud error — will retry', 'error');
@@ -470,10 +495,11 @@
       if (isConnected()) {
         setStatus('Connected', 'online');
         syncNow();
+        if (window.HLPush) window.HLPush.syncSubscriptionMeta();
         pollTimer = setInterval(() => { if (document.visibilityState === 'visible') syncNow(); }, 15000);
       } else setStatus('Saved on this device', 'offline');
     },
-    notifyChanged, signIn, disconnect, syncNow, pendingCount,
+    notifyChanged, signIn, disconnect, syncNow, pendingCount, rest, callFunction,
     allowMassDelete() { allowMassDelete = true; },
     getConfig() { return config; },
     isConnected

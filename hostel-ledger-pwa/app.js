@@ -187,6 +187,15 @@
   ensurePeriod(state.currentPeriod);
 
 
+  let pushStatus = null;
+  let pushBusy = false;
+  async function refreshPushStatus(rerenderIfSettings = false) {
+    if (!window.HLPush) return null;
+    pushStatus = await window.HLPush.getStatus();
+    if (rerenderIfSettings && activePage === 'settings') renderCurrentPage();
+    return pushStatus;
+  }
+
   let cloudStatus = { text: '', cls: '' };
   const cloudAdapter = {
     getState: () => state,
@@ -881,6 +890,51 @@
       <p class="member-remove-note">Renaming keeps a member’s history. Removing deletes their meals and deposits from every saved period, but you can undo right after.</p>`;
   }
 
+  function pushSectionHtml(cloudConnected) {
+    if (!cloudConnected) {
+      return `
+        <article class="card"><h2>Background notifications</h2><p>Get 11:00 PM meal reminders and cloud sync alerts even when the app is closed.</p>
+          <div class="callout"><strong>Connect Cloud sync first</strong>Sign in to Supabase in the Cloud sync card to register this device for push notifications.</div>
+        </article>`;
+    }
+    if (!pushStatus && window.HLPush) {
+      refreshPushStatus(true);
+      return `
+        <article class="card"><h2>Background notifications</h2><p>Get 11:00 PM meal reminders and cloud sync alerts even when the app is closed.</p>
+          <div class="setting-row"><div><strong>Status</strong><span>Checking device support…</span></div></div>
+        </article>`;
+    }
+    const ps = pushStatus || { supported: false, iosNeedsInstall: false, permission: 'default', subscribed: false, timezone: 'UTC', prefs: { notifyMealReminder: true, notifySyncUpdates: true } };
+    if (!ps.supported) {
+      const msg = ps.iosNeedsInstall
+        ? '<strong>Add to Home Screen on iPhone / iPad</strong>Tap Share → Add to Home Screen, then open the installed app to turn on background notifications.'
+        : '<strong>Not supported in this browser</strong>Open Hostel Ledger in a modern browser that supports Web Push notifications.';
+      return `
+        <article class="card"><h2>Background notifications</h2><p>Get 11:00 PM meal reminders and cloud sync alerts even when the app is closed.</p>
+          <div class="callout">${msg}</div>
+        </article>`;
+    }
+    const blocked = ps.permission === 'denied';
+    const statusLabel = ps.subscribed
+      ? '<span class="val val-ok">Enabled on this device</span>'
+      : blocked
+        ? '<span class="val val-bad">Blocked in browser settings</span>'
+        : '<span>Off on this device</span>';
+    const toggleBtn = ps.subscribed
+      ? `<button class="btn btn-quiet btn-sm" data-action="push-disable" ${pushBusy ? 'disabled' : ''}>${pushBusy ? 'Working…' : 'Disable'}</button>`
+      : `<button class="btn btn-primary btn-sm" data-action="push-enable" ${pushBusy || blocked ? 'disabled' : ''}>${pushBusy ? 'Enabling…' : 'Enable notifications'}</button>`;
+    const prefsHtml = ps.subscribed ? `
+      <div class="setting-row"><div><strong>11 PM meal reminder</strong><span>Notify at 11:00 PM (${esc(ps.timezone)}) if meals are missing.</span></div><button type="button" class="switch-btn" role="switch" aria-checked="${ps.prefs.notifyMealReminder ? 'true' : 'false'}" aria-label="11 PM meal reminder" data-push-pref="notifyMealReminder" ${pushBusy ? 'disabled' : ''}><span></span></button></div>
+      <div class="setting-row"><div><strong>Cloud sync updates</strong><span>Notify when hostel mates sync changes.</span></div><button type="button" class="switch-btn" role="switch" aria-checked="${ps.prefs.notifySyncUpdates ? 'true' : 'false'}" aria-label="Cloud sync updates" data-push-pref="notifySyncUpdates" ${pushBusy ? 'disabled' : ''}><span></span></button></div>
+      <div class="setting-row"><div><strong>Test notification</strong><span>Verify closed-app push delivery on this device.</span></div><button class="btn btn-quiet btn-sm" data-action="push-test" ${pushBusy ? 'disabled' : ''}>Send test</button></div>
+    ` : blocked ? `<div class="callout"><strong>Permission blocked</strong>Allow notifications for this site in your browser or OS settings, then reload.</div>` : '';
+    return `
+      <article class="card"><h2>Background notifications</h2><p>Get 11:00 PM meal reminders and cloud sync alerts even when the app is closed.</p>
+        <div class="setting-row"><div><strong>Status</strong>${statusLabel}</div>${toggleBtn}</div>
+        ${prefsHtml}
+      </article>`;
+  }
+
   /* ---------------- Settings ---------------- */
   function renderSettings() {
     const periods = Object.values(state.periods).filter((p) => Object.keys(p.entries || {}).length).length;
@@ -914,6 +968,7 @@
           <div class="setting-row"><div><strong>Last backup</strong></div><div class="val">${esc(backupLine)}</div></div>
           <div class="callout">${cloudConnected ? '<strong>Stored in this browser &amp; Supabase</strong>Syncs across your devices when connected. Download a backup anytime.' : '<strong>Stored in this browser</strong>Connect Cloud sync to share across devices, or download a backup anytime.'}</div>
         </article>
+        ${pushSectionHtml(cloudConnected)}
         <article class="card settings-card-full"><h2>Your data</h2><p>${cloudConnected ? 'Your data is also kept in the cloud. A backup file is an extra safety copy.' : 'Download a backup regularly. It’s the only copy outside this browser.'}</p>
           <div class="setting-row"><div><strong>Download backup</strong><span>Members and every period in one file (.json).</span></div><button class="btn btn-primary btn-sm" data-action="export-backup">${icon('download')}Download</button></div>
           <div class="setting-row"><div><strong>Restore from backup</strong><span>Replaces what’s in this browser with a backup file.</span></div><button class="btn btn-quiet btn-sm" data-action="import-backup">${icon('upload')}Restore</button></div>
@@ -1698,7 +1753,9 @@
       else if (a === 'supabase-disconnect') {
         const ok = await askConfirm({ title: 'Disconnect cloud sync?', message: 'This device keeps its local data and stops syncing. Nothing is deleted from the cloud.', confirmLabel: 'Disconnect' });
         if (ok) {
+          if (window.HLPush) await window.HLPush.disable().catch(() => {});
           window.HLCloud.disconnect();
+          pushStatus = null;
           renderCurrentPage();
           showToast('Disconnected from Supabase.');
         }
@@ -1706,6 +1763,36 @@
       else if (a === 'supabase-sync') {
         await window.HLCloud.syncNow();
         renderCurrentPage();
+      }
+      else if (a === 'push-enable') {
+        if (!window.HLPush || pushBusy) return;
+        pushBusy = true; renderCurrentPage();
+        try {
+          pushStatus = await window.HLPush.enable();
+          showToast('Background notifications enabled.');
+        } finally {
+          pushBusy = false; renderCurrentPage();
+        }
+      }
+      else if (a === 'push-disable') {
+        if (!window.HLPush || pushBusy) return;
+        pushBusy = true; renderCurrentPage();
+        try {
+          pushStatus = await window.HLPush.disable();
+          showToast('Background notifications disabled.');
+        } finally {
+          pushBusy = false; renderCurrentPage();
+        }
+      }
+      else if (a === 'push-test') {
+        if (!window.HLPush || pushBusy) return;
+        pushBusy = true; renderCurrentPage();
+        try {
+          const res = await window.HLPush.sendTest();
+          showToast(res && res.sent ? 'Test notification sent.' : 'Could not deliver test notification.', { error: !(res && res.sent) });
+        } finally {
+          pushBusy = false; renderCurrentPage();
+        }
       }
 
     } catch (err) { showToast(err.message || 'Something went wrong.', { error: true }); }
@@ -1731,6 +1818,7 @@
         await window.HLCloud.signIn(url, anonKey, email, pass, devName);
         window.HLCloud.attach(cloudAdapter);
         const synced = await window.HLCloud.syncNow();
+        await refreshPushStatus(false);
         renderCurrentPage();
         if (synced) showToast('Connected to Supabase.');
         else showToast('Signed in, but the first sync did not finish. Check the status in Settings.', { error: true });
@@ -1862,6 +1950,25 @@
       applyMemberFilter(mf.dataset.memberFilter);
       return;
     }
+    const prefBtn = ev.target.closest('[data-push-pref]');
+    if (prefBtn) {
+      if (!window.HLPush || pushBusy) return;
+      const key = prefBtn.dataset.pushPref;
+      const nextVal = prefBtn.getAttribute('aria-checked') !== 'true';
+      pushBusy = true;
+      prefBtn.disabled = true;
+      window.HLPush.setPreference(key, nextVal)
+        .then((st) => {
+          pushStatus = st;
+          showToast('Notification preference updated.');
+        })
+        .catch((err) => showToast(err.message || 'Could not update preference.', { error: true }))
+        .finally(() => {
+          pushBusy = false;
+          if (activePage === 'settings') renderCurrentPage();
+        });
+      return;
+    }
     const b = ev.target.closest('[data-theme-set]');
     if (!b) return;
     hlTheme.set(b.dataset.themeSet);
@@ -1917,15 +2024,29 @@
 
   requestAnimationFrame(() => requestAnimationFrame(() => document.documentElement.classList.remove('ui-boot')));
 
-  /* App shortcuts (long-press the home-screen icon): ?add=1 and ?page=log */
-  if (location.search) {
+  function handleDeepLinkSearch(searchStr) {
+    if (!searchStr) return;
     try {
-      const q = new URLSearchParams(location.search);
+      const q = new URLSearchParams(searchStr);
       const pg = q.get('page');
       if (pg && ['overview', 'log', 'members', 'settings'].includes(pg)) switchPage(pg);
       if (q.has('add')) setTimeout(() => openEntry(), 60);
       if (pg || q.has('add')) history.replaceState(null, '', location.pathname);
     } catch (e) { /* ignore */ }
+  }
+
+  /* App shortcuts (long-press the home-screen icon) and notification click deep links: ?add=1 and ?page=log */
+  if (location.search) handleDeepLinkSearch(location.search);
+
+  if (navigator.serviceWorker) {
+    navigator.serviceWorker.addEventListener('message', (ev) => {
+      if (ev.data && ev.data.type === 'HL_NOTIFICATION_CLICK' && ev.data.url) {
+        try {
+          const parsed = new URL(ev.data.url, location.origin);
+          handleDeepLinkSearch(parsed.search);
+        } catch (e) { /* ignore */ }
+      }
+    });
   }
 
   let lastMealReminderDate = '';
