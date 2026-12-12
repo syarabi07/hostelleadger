@@ -46,7 +46,7 @@
 
   const saveConfig = () => write(CFG_KEY, config);
   const saveBase = () => write(BASE_KEY, base);
-  const isConnected = () => !!(config.url && config.refreshToken);
+  const isConnected = () => !!(config.url && config.anonKey && config.refreshToken);
   const fail = (code, message) => Object.assign(new Error(message), { code });
 
   function formatRelativeSync(ts) {
@@ -114,26 +114,33 @@
   const parseTs = (s) => Date.parse(String(s).replace(/(\.\d{3})\d+/, '$1'));
 
   /* ---- auth + REST ---- */
+  let tokenRefreshPromise = null;
   async function getAccessToken() {
-    if (!config.refreshToken) throw fail('AUTH', 'Not authenticated');
+    if (!config.refreshToken || !config.url || !config.anonKey) throw fail('AUTH', 'Not authenticated');
     if (config.accessToken && config.tokenExpiresAt > Date.now() + 60000) return config.accessToken;
-    let res;
-    try {
-      res = await fetch(config.url + '/auth/v1/token?grant_type=refresh_token', {
-        method: 'POST', headers: { apikey: config.anonKey, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refresh_token: config.refreshToken })
-      });
-    } catch (e) { throw fail('NET', 'Cloud unreachable'); }
-    if (res.status === 400 || res.status === 401 || res.status === 403) throw fail('AUTH', 'Session expired. Please reconnect in Settings.');
-    if (!res.ok) throw fail('NET', 'Cloud error ' + res.status);
-    const d = await res.json();
-    config.accessToken = d.access_token; config.refreshToken = d.refresh_token;
-    config.tokenExpiresAt = Date.now() + (d.expires_in || 3600) * 1000;
-    saveConfig();
-    if (rtSocket && rtSocket.readyState === 1 && rtJoined) {
-      sendRt(RT_TOPIC, 'access_token', { access_token: config.accessToken });
-    }
-    return config.accessToken;
+    if (tokenRefreshPromise) return tokenRefreshPromise;
+    tokenRefreshPromise = (async () => {
+      let res;
+      try {
+        res = await fetch(config.url + '/auth/v1/token?grant_type=refresh_token', {
+          method: 'POST', headers: { apikey: config.anonKey, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refresh_token: config.refreshToken })
+        });
+      } catch (e) { throw fail('NET', 'Cloud unreachable'); }
+      if (res.status === 400 || res.status === 401 || res.status === 403) throw fail('AUTH', 'Session expired. Please reconnect in Settings.');
+      if (!res.ok) throw fail('NET', 'Cloud error ' + res.status);
+      const d = await res.json();
+      if (!d || !d.access_token) throw fail('AUTH', 'Session expired. Please reconnect in Settings.');
+      config.accessToken = d.access_token;
+      if (d.refresh_token) config.refreshToken = d.refresh_token;
+      config.tokenExpiresAt = Date.now() + (d.expires_in || 3600) * 1000;
+      saveConfig();
+      if (rtSocket && rtSocket.readyState === 1 && rtJoined) {
+        sendRt(RT_TOPIC, 'access_token', { access_token: config.accessToken });
+      }
+      return config.accessToken;
+    })().finally(() => { tokenRefreshPromise = null; });
+    return tokenRefreshPromise;
   }
 
   async function rest(path, options, retried) {
@@ -675,7 +682,11 @@
         }
         setStatus(formatRelativeSync(config.lastSyncAt), 'online'); ok = true;
       } catch (err) {
-        if (typeof console !== 'undefined') console.error('Sync error:', err);
+        if (err && (err.code === 'NET' || err.code === 'PAUSED')) {
+          if (typeof console !== 'undefined' && console.warn) console.warn('Sync notice:', err.message);
+        } else if (typeof console !== 'undefined') {
+          console.error('Sync error:', err);
+        }
         if (err.code === 'AUTH') setStatus('Session expired — reconnect', 'error');
         else if (err.code === 'SETUP') setStatus('Cloud needs the SQL schema update', 'error');
         else if (err.code === 'PAUSED') setStatus('Sync paused — local data looks empty', 'error');

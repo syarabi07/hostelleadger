@@ -48,12 +48,19 @@
   });
   addEventListener('appinstalled', () => { deferred = null; closePrompt(); });
 
+  let bootErrorSeen = false;
+  addEventListener('error', (ev) => {
+    if (ev && ev.error && /ReferenceError|SyntaxError|TypeError/.test(ev.error.name || '')) {
+      bootErrorSeen = true;
+    }
+  });
+
   function runIdle(fn) {
     if ('requestIdleCallback' in window) requestIdleCallback(() => setTimeout(fn, 60), { timeout: 2500 });
     else setTimeout(fn, 900);
   }
 
-  /* Service worker + update prompt + iOS hint (scheduled after initial load/render) */
+  /* Service worker + update prompt + iOS hint */
   function start() {
     runIdle(() => {
       /* iPhone / iPad have no install event: show how to add it */
@@ -65,61 +72,66 @@
           primary: { label: 'Got it', fn: dismiss }
         }), 2500);
       }
-      if (!('serviceWorker' in navigator)) return;
-      navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
-        let reloading = false;
-        let offeredWorker = null;
-        let hadController = Boolean(navigator.serviceWorker.controller);
-        navigator.serviceWorker.addEventListener('controllerchange', () => {
-          /* The first controller takes over the page without a needless reload. */
-          if (!hadController) { hadController = true; return; }
-          if (!reloading) { reloading = true; location.reload(); }
-        });
-        const applyUpdate = (worker) => {
-          if (!worker) return;
-          if (worker.state === 'activated') {
-            if (!reloading) { reloading = true; location.reload(); }
-            return;
-          }
-          try { worker.postMessage('SKIP_WAITING'); } catch (err) { /* ignore */ }
-          setTimeout(() => {
-            if (!reloading) { reloading = true; location.reload(); }
-          }, 800);
-        };
-        const offer = (w) => {
-          const worker = w || reg.waiting;
-          if (!worker || !navigator.serviceWorker.controller || offeredWorker === worker) return;
-          offeredWorker = worker;
-          showPrompt({
-            kind: 'update',
-            title: 'Update available',
-            text: 'A new version of Hostel Ledger is ready. Your data stays as it is.',
-            secondary: { label: 'Later' },
-            primary: { label: 'Update now', fn: () => applyUpdate(reg.waiting || worker) }
-          });
-        };
-        const watchInstalling = (w) => {
-          if (!w) return;
-          if (w.state === 'installed') { offer(w); return; }
-          w.addEventListener('statechange', () => { if (w.state === 'installed') offer(w); });
-        };
-        if (reg.waiting) offer(reg.waiting);
-        if (reg.installing) watchInstalling(reg.installing);
-        reg.addEventListener('updatefound', () => watchInstalling(reg.installing));
-
-        let lastCheck = Date.now();
-        const checkUpdate = () => {
-          if (document.visibilityState === 'hidden') return;
-          const now = Date.now();
-          if (now - lastCheck < 60000) return;
-          lastCheck = now;
-          reg.update().catch(() => {});
-        };
-        if (reg.active) reg.update().catch(() => {});
-        document.addEventListener('visibilitychange', checkUpdate);
-        addEventListener('online', () => reg.update().catch(() => {}));
-      }).catch((e) => console.warn('Service worker not registered', e));
     });
+
+    if (!('serviceWorker' in navigator)) return;
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
+      let reloading = false;
+      let offeredWorker = null;
+      let hadController = Boolean(navigator.serviceWorker.controller);
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        /* The first controller takes over the page without a needless reload. */
+        if (!hadController) { hadController = true; return; }
+        if (!reloading) { reloading = true; location.reload(); }
+      });
+      const applyUpdate = (worker) => {
+        if (!worker) return;
+        if (worker.state === 'activated') {
+          if (!reloading) { reloading = true; location.reload(); }
+          return;
+        }
+        try { worker.postMessage('SKIP_WAITING'); } catch (err) { /* ignore */ }
+        setTimeout(() => {
+          if (!reloading) { reloading = true; location.reload(); }
+        }, 800);
+      };
+      const offer = (w) => {
+        const worker = w || reg.waiting;
+        if (!worker || !navigator.serviceWorker.controller || offeredWorker === worker) return;
+        offeredWorker = worker;
+        if (bootErrorSeen) {
+          applyUpdate(worker);
+          return;
+        }
+        showPrompt({
+          kind: 'update',
+          title: 'Update available',
+          text: 'A new version of Hostel Ledger is ready. Your data stays as it is.',
+          secondary: { label: 'Later' },
+          primary: { label: 'Update now', fn: () => applyUpdate(reg.waiting || worker) }
+        });
+      };
+      const watchInstalling = (w) => {
+        if (!w) return;
+        if (w.state === 'installed') { offer(w); return; }
+        w.addEventListener('statechange', () => { if (w.state === 'installed') offer(w); });
+      };
+      if (reg.waiting) offer(reg.waiting);
+      if (reg.installing) watchInstalling(reg.installing);
+      reg.addEventListener('updatefound', () => watchInstalling(reg.installing));
+
+      let lastCheck = Date.now();
+      const checkUpdate = () => {
+        if (document.visibilityState === 'hidden') return;
+        const now = Date.now();
+        if (now - lastCheck < 60000) return;
+        lastCheck = now;
+        reg.update().catch(() => {});
+      };
+      if (reg.active) reg.update().catch(() => {});
+      document.addEventListener('visibilitychange', checkUpdate);
+      addEventListener('online', () => reg.update().catch(() => {}));
+    }).catch((e) => console.warn('Service worker not registered', e));
   }
   if (document.readyState === 'complete') start();
   else addEventListener('load', start);

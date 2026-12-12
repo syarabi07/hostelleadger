@@ -36,9 +36,38 @@
     close: '<path d="M6 6l12 12M18 6L6 18"/>',
     alert: '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.5"/>',
     info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.5"/>',
-    trash: '<path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/>'
+    edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+    trash: '<path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/>',
+    sync: '<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>',
+    link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+    unlink: '<path d="m18.84 12.25 1.72-1.71a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="m5.17 11.75-1.71 1.71a5 5 0 0 0 7.07 7.07l1.71-1.71"/><path d="M8 2v3M2 8h3M16 19v3M19 16h3"/>',
+    bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>',
+    bellOff: '<path d="M13.73 21a2 2 0 0 1-3.46 0"/><path d="M18.63 13A17.89 17.89 0 0 1 18 8"/><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"/><path d="M18 8a6 6 0 0 0-9.33-5"/><path d="m2 2 20 20"/>'
   };
   const icon = (name) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+
+  function pulseChangedNode(el) {
+    if (!el || prefersReducedMotion()) return;
+    el.classList.remove('is-data-updated');
+    void el.offsetWidth;
+    el.classList.add('is-data-updated');
+  }
+  function setTextChanged(el, nextText, animate = true) {
+    if (!el) return false;
+    const text = String(nextText);
+    if (el.textContent === text) return false;
+    el.textContent = text;
+    if (animate) pulseChangedNode(el);
+    return true;
+  }
+  function setHtmlChanged(el, nextHtml, sigKey, sigValue, animate = true) {
+    if (!el) return false;
+    if (el.dataset[sigKey] === sigValue) return false;
+    el.dataset[sigKey] = sigValue;
+    el.innerHTML = nextHtml;
+    if (animate) pulseChangedNode(el);
+    return true;
+  }
 
   /* ---------------- State ---------------- */
   let activePage = 'overview';
@@ -561,7 +590,11 @@
     return `<div class="chart-readout-main"><strong class="chart-readout-date" data-chart-field="date">${esc(fmtDate(d.date, { weekday: 'short', day: 'numeric', month: 'short' }))}</strong><div class="chart-readout-metrics"><span class="chart-readout-metric"><span class="crm-label">Deposits</span><b data-chart-field="deposits">${money(d.deposits)}</b></span><span class="chart-readout-metric"><span class="crm-label">Expense</span><b data-chart-field="expense">${money(d.expense)}</b></span><span class="chart-readout-metric"><span class="crm-label">Withdrawals</span><b data-chart-field="cashTaken">${money(d.cashTaken)}</b></span></div></div><div class="chart-readout-actions"><button type="button" class="icon-btn chart-step-btn" data-chart-step="-1" aria-label="Previous day" ${idx <= 0 ? 'disabled' : ''}>${icon('chevL')}</button><button type="button" class="btn btn-quiet btn-sm chart-today-btn${isToday ? ' is-active' : ''}" data-action="chart-today" aria-pressed="${isToday}" title="Jump to today on the cash flow chart">Today</button><button type="button" class="icon-btn chart-step-btn" data-chart-step="1" aria-label="Next day" ${idx >= total - 1 ? 'disabled' : ''}>${icon('chevR')}</button><button type="button" class="btn btn-quiet btn-sm chart-edit-btn" data-action="edit-day" data-date="${d.date}">Edit day</button></div>`;
   }
 
-  function chartHtml(s) {
+  function chartEmptyReadoutHtml(hasToday) {
+    return `<div class="chart-readout-empty">No deposits, expenses, or withdrawals recorded yet</div>${hasToday ? '' : '<div class="chart-readout-actions"><button type="button" class="btn btn-quiet btn-sm chart-today-btn" data-action="chart-today" aria-pressed="false" title="Jump to today on the cash flow chart">Today</button></div>'}`;
+  }
+
+  function chartModel(s) {
     const has = s.totalDeposits > 0 || s.totalExpense > 0 || s.totalCashTaken > 0;
     const activeDay = (activeChartDate && s.daily.find((d) => d.date === activeChartDate))
       || [...s.daily].reverse().find((d) => d.hasActivity)
@@ -570,15 +603,25 @@
     const activeIdx = activeDay ? s.daily.indexOf(activeDay) : 0;
     const hasToday = s.days.includes(todayKey());
     const max = niceMax(Math.max(100, ...s.daily.map((d) => Math.max(d.deposits, d.expense, d.cashTaken))));
-    const lines = [0, 1, 2, 3, 4].map((i) => `<div class="gridline gridline-${i}"><span>${compact(max * (1 - i / 4))}</span></div>`).join('');
-    const cols = s.daily.map((d, i) => {
-      const label = i % 5 === 0 || i === s.daily.length - 1 ? `<em>${Number(d.date.slice(8))}</em>` : '';
-      const activeCls = d.date === activeChartDate ? ' is-active' : '';
-      return `<div class="col${activeCls}" data-chart-date="${d.date}"><i class="${chartBarClass(d.deposits, max)}"></i><i class="exp ${chartBarClass(d.expense, max)}"></i><i class="taken ${chartBarClass(d.cashTaken, max)}"></i>${label}</div>`;
-    }).join('');
+    return { has, activeDay, activeIdx, hasToday, max };
+  }
+
+  function chartBarColHtml(d, i, total, max) {
+    const label = i % 5 === 0 || i === total - 1 ? String(Number(d.date.slice(8))) : '';
+    const activeCls = d.date === activeChartDate ? ' is-active' : '';
+    return `<div class="col${activeCls}" data-chart-date="${d.date}"><i class="${chartBarClass(d.deposits, max)}"></i><i class="exp ${chartBarClass(d.expense, max)}"></i><i class="taken ${chartBarClass(d.cashTaken, max)}"></i><em>${label}</em></div>`;
+  }
+
+  function chartBarsHtml(s, max) {
+    return s.daily.map((d, i) => chartBarColHtml(d, i, s.daily.length, max)).join('');
+  }
+
+  function chartHtml(s) {
+    const { has, activeDay, activeIdx, hasToday, max } = chartModel(s);
+    const lines = [0, 1, 2, 3, 4].map((i) => `<div class="gridline gridline-${i}"><span data-gridline-val="${i}">${compact(max * (1 - i / 4))}</span></div>`).join('');
+    const cols = chartBarsHtml(s, max);
     const instantChart = !has || prefersReducedMotion() || typeof IntersectionObserver === 'undefined';
-    const emptyReadout = `<div class="chart-readout-empty">No deposits, expenses, or withdrawals recorded yet</div>${hasToday ? '' : '<div class="chart-readout-actions"><button type="button" class="btn btn-quiet btn-sm chart-today-btn" data-action="chart-today" aria-pressed="false" title="Jump to today on the cash flow chart">Today</button></div>'}`;
-    return `<div class="chart${instantChart ? ' is-inview' : ''}" id="cash-flow-chart"><div class="chart-lines">${lines}</div><div class="bars">${cols}</div>${has ? '' : '<div class="chart-empty">No cash flow recorded for this period</div>'}</div><div class="chart-readout" id="chart-readout" aria-live="polite">${has ? chartReadoutHtml(activeDay, activeIdx, s.daily.length) : emptyReadout}</div>`;
+    return `<div class="chart${instantChart ? ' is-inview' : ''}" id="cash-flow-chart"><div class="chart-lines" id="chart-lines">${lines}</div><div class="bars" id="cash-flow-bars">${cols}</div><div class="chart-empty" id="chart-empty"${has ? ' hidden' : ''}>No cash flow recorded for this period</div></div><div class="chart-readout" id="chart-readout" aria-live="polite">${has ? chartReadoutHtml(activeDay, activeIdx, s.daily.length) : chartEmptyReadoutHtml(hasToday)}</div>`;
   }
 
   function hasMealsForDate(date) {
@@ -593,9 +636,7 @@
     return new Date().getHours() >= 23 && !hasMealsForDate(todayKey());
   }
 
-  function renderOverview() {
-    const s = calc();
-    const entriesHere = Object.keys(ensurePeriod(state.currentPeriod).entries).length;
+  function overviewAlertsHtml(s) {
     const alerts = [];
     if (storageLoadError) alerts.push(`<div class="alert bad">${icon('alert')}<div class="grow"><b>Saved data could not be read.</b> The original data has been left untouched. Download a copy before restoring a valid backup or erasing the ledger.</div><button class="btn btn-sm btn-quiet" data-action="download-recovery-copy">Download original data</button></div>`);
     else if (!storageOK) alerts.push(`<div class="alert bad">${icon('alert')}<div class="grow"><b>Changes can’t be saved in this browser.</b> Download a backup now so you don’t lose work.</div><button class="btn btn-sm btn-quiet" data-action="export-backup">Download backup</button></div>`);
@@ -606,20 +647,37 @@
       const pending = window.HLCloud.pendingCount();
       if (pending > 0 && (cloudStatus.cls === 'error' || cloudStatus.cls === 'offline')) alerts.push(`<div class="alert info">${icon('info')}<div class="grow"><b>${pending} change${pending === 1 ? '' : 's'} not in the cloud yet.</b> They’re safe on this device and will upload when the connection is back.</div><button class="btn btn-sm btn-quiet" data-action="supabase-sync">Sync now</button></div>`);
     } else if (countEntries() > 0 && days >= BACKUP_REMINDER_DAYS) alerts.push(`<div class="alert info">${icon('info')}<div class="grow">${state.lastBackup ? 'It’s been over a week since your last backup.' : 'You haven’t downloaded a backup yet.'} Data lives only in this browser.</div><button class="btn btn-sm btn-quiet" data-action="export-backup">Download backup</button></div>`);
-
     if (needsLateMealReminder()) {
       alerts.unshift(`<div class="alert bad" id="meal-reminder-alert">${icon('alert')}<div class="grow"><b>11 PM Meal Reminder:</b> Meals for today have not been added yet! Please record today's entry before midnight.</div><button class="btn btn-sm btn-quiet" data-action="add-today-meals">Record today</button></div>`);
     }
+    return alerts.join('');
+  }
 
-    const rows = state.members.map((m) => {
+  function overviewStarterHtml(entriesHere) {
+    if (entriesHere !== 0) return '';
+    return `<section class="panel"><div class="panel-head"><div><h2>Get started</h2><p>Three quick steps to set up this period.</p></div></div><div class="start-steps">
+      <div class="start-step"><b>1. Check your members</b><p><span id="ov-starter-members">${state.members.length} members</span> are set up. Rename, add or remove anyone.</p><button class="btn btn-quiet btn-sm" data-action="go-members">${icon('members')}Review members</button></div>
+      <div class="start-step"><b>2. Restore a saved backup</b><p>Already downloaded a backup (.json)? Restore your members and records here.</p><button class="btn btn-quiet btn-sm" data-action="import-backup">${icon('upload')}Restore from backup</button></div>
+      <div class="start-step"><b>3. Record the first day</b><p>Enter meals, deposits and the kitchen expense for <span id="ov-starter-date">${esc(fmtDate(defaultEntryDate()))}</span>.</p><button class="btn btn-primary btn-sm" data-action="quick-add">${icon('plus')}Record entry</button></div></div></section>`;
+  }
+
+  function overviewRowsHtml(s) {
+    const memberRows = state.members.map((m) => {
       const t = s.memberTotals[m.id], st = statusFor(t.balance);
-      return `<tr><td>${esc(m.name)}</td><td class="num" data-label="Meals">${num(t.meals)}</td><td class="num" data-label="Gross deposited">${money(t.deposits)}</td><td class="num" data-label="Cash withdrawn">${money(t.cashTaken)}</td><td class="num ${balClass(t.netPaid)}" data-label="Net paid"><strong>${money(t.netPaid, true)}</strong></td><td class="num" data-label="Meal cost">${money(t.cost, true)}</td><td class="num ${balClass(t.balance)}" data-label="After meal cost">${money(t.balance, true)}</td><td data-label="Status"><span class="pill ${st.cls}">${st.label}</span></td></tr>`;
+      return `<tr data-stmt-member="${esc(m.id)}"><td data-stmt-col="name">${esc(m.name)}</td><td class="num" data-label="Meals" data-stmt-col="meals">${num(t.meals)}</td><td class="num" data-label="Gross deposited" data-stmt-col="deposits">${money(t.deposits)}</td><td class="num" data-label="Cash withdrawn" data-stmt-col="cashTaken">${money(t.cashTaken)}</td><td class="num ${balClass(t.netPaid)}" data-label="Net paid"><strong data-stmt-col="netPaid">${money(t.netPaid, true)}</strong></td><td class="num" data-label="Meal cost" data-stmt-col="cost">${money(t.cost, true)}</td><td class="num ${balClass(t.balance)}" data-label="After meal cost" data-stmt-col="balance">${money(t.balance, true)}</td><td data-label="Status"><span class="pill ${st.cls}" data-stmt-col="status">${st.label}</span></td></tr>`;
     }).join('');
-    const totalNetPaid = round3(s.totalDeposits - s.totalCashTaken);
-    const totalNet = s.totalDeposits - s.totalCost - s.totalCashTaken;
+    const extraNet = s.totalExtra - s.sharedCashTaken;
+    const extraRow = `<tr data-stmt-extra="1"><td>Extra (shared pool)</td><td class="num" data-label="Meals">—</td><td class="num" data-label="Gross deposits" data-stmt-extra-col="deposits">${money(s.totalExtra)}</td><td class="num" data-label="Cash withdrawn" data-stmt-extra-col="cashTaken">${money(s.sharedCashTaken)}</td><td class="num ${balClass(extraNet)}" data-label="Net paid"><strong data-stmt-extra-col="netPaid">${money(extraNet, true)}</strong></td><td class="num" data-label="Meal cost">${money(0)}</td><td class="num ${balClass(extraNet)}" data-label="After meal cost" data-stmt-extra-col="balance">${money(extraNet, true)}</td><td data-label="Status"><span class="pill shared">Shared pool</span></td></tr>`;
+    return memberRows + extraRow;
+  }
 
+  function overviewFootSummaryHtml(s) {
+    return `${s.owingCount ? `<span class="status-segment"><b class="neg">${s.owingCount} owe ${money(s.owingTotal, true)}</b></span>` : '<span class="status-segment"><b>All member balances are settled</b></span>'}${s.creditCount ? `<span class="status-segment"><b class="pos">${s.creditCount} in credit by ${money(s.creditTotal, true)}</b></span>` : ''}<span class="status-segment">${s.settledCount} settled</span>`;
+  }
+
+  function overviewActivityHtml(s) {
     const recent = s.daily.filter((d) => d.hasActivity).slice(-5).reverse();
-    const activity = recent.length ? recent.map((d) => {
+    return recent.length ? recent.map((d) => {
       const parts = [];
       if (d.deposits > 0) parts.push(`${money(d.deposits)} in`);
       if (d.expense > 0) parts.push(`${money(d.expense)} spent`);
@@ -628,16 +686,22 @@
       return `<button class="act-row" data-action="edit-day" data-date="${d.date}"><div class="act-date"><b>${Number(d.date.slice(8))}</b><small>${fmtDate(d.date, { month: 'short' })}</small></div><div class="act-main"><strong>${num(d.meals)} meals</strong><span>${detail}</span></div><div class="act-bal ${balClass(d.balance)}">${money(d.balance)}</div></button>`;
     }).join('')
       : `<div class="empty"><strong>No activity yet</strong>Record meals, gross deposits, kitchen expenses or withdrawals to see them here.</div>`;
+  }
 
-    const starter = entriesHere === 0 ? `<section class="panel"><div class="panel-head"><div><h2>Get started</h2><p>Three quick steps to set up this period.</p></div></div><div class="start-steps">
-      <div class="start-step"><b>1. Check your members</b><p>${state.members.length} members are set up. Rename, add or remove anyone.</p><button class="btn btn-quiet btn-sm" data-action="go-members">Review members</button></div>
-      <div class="start-step"><b>2. Restore a saved backup</b><p>Already downloaded a backup (.json)? Restore your members and records here.</p><button class="btn btn-quiet btn-sm" data-action="import-backup">Restore from backup</button></div>
-      <div class="start-step"><b>3. Record the first day</b><p>Enter meals, deposits and the kitchen expense for ${esc(fmtDate(defaultEntryDate()))}.</p><button class="btn btn-primary btn-sm" data-action="quick-add">Record entry</button></div></div></section>` : '';
+  function renderOverview() {
+    const s = calc();
+    const entriesHere = Object.keys(ensurePeriod(state.currentPeriod).entries).length;
+    const alertsHtml = overviewAlertsHtml(s);
+    const starterHtml = overviewStarterHtml(entriesHere);
+    const activityHtml = overviewActivityHtml(s);
+    const footSummaryHtml = overviewFootSummaryHtml(s);
+    const totalNetPaid = round3(s.totalDeposits - s.totalCashTaken);
+    const totalNet = s.totalDeposits - s.totalCost - s.totalCashTaken;
 
     root.innerHTML = `
-      <section class="page-heading"><div><h1>Overview</h1><p>${periodLabel()}. Who owes what, where the money went, and what’s left in hand.</p></div>
+      <section class="page-heading"><div><h1>Overview</h1><p><span id="ov-period-label">${periodLabel()}</span>. Who owes what, where the money went, and what’s left in hand.</p></div>
         <div class="heading-actions"><button class="btn btn-quiet" data-action="copy-summary">${icon('copy')}Copy summary</button><button class="btn btn-quiet" data-action="export-pdf">${icon('download')}Download PDF</button></div></section>
-      ${alerts.join('')}
+      <div id="ov-alerts">${alertsHtml}</div>
       <section class="overview-status card" aria-label="Storage and backup status">
         <div class="overview-status-main">
           <div class="row"><span class="dot js-dot${storageOK ? '' : ' bad'}" aria-hidden="true"></span><strong class="js-save">${saveText()}</strong></div>
@@ -645,30 +709,233 @@
         </div>
         <button type="button" class="btn btn-quiet btn-sm" data-action="export-backup">${icon('download')}Download backup</button>
       </section>
-      <section class="summary-strip balance-summary card balance-${s.balanceInHand < 0 ? 'negative' : s.balanceInHand > 0 ? 'positive' : 'zero'}" aria-label="Balance in hand">
-        <div class="summary-strip-copy"><strong>Balance in hand</strong><span>${responsiveLabel('Gross deposits', 'Deposits')} − expense − withdrawals</span>${s.balanceInHand < 0 ? `<span class="balance-warning">${icon('alert')}Cash in hand is below zero</span>` : ''}</div>
-        <strong class="summary-strip-value ${s.balanceInHand < 0 ? 'neg' : ''}">${money(s.balanceInHand)}</strong>
+      <section class="summary-strip balance-summary card balance-${s.balanceInHand < 0 ? 'negative' : s.balanceInHand > 0 ? 'positive' : 'zero'}" id="ov-balance-card" aria-label="Balance in hand">
+        <div class="summary-strip-copy"><strong>Balance in hand</strong><span>${responsiveLabel('Gross deposits', 'Deposits')} − expense − withdrawals</span><span class="balance-warning" id="ov-balance-warn"${s.balanceInHand < 0 ? '' : ' hidden'}>${icon('alert')}Cash in hand is below zero</span></div>
+        <strong class="summary-strip-value ${s.balanceInHand < 0 ? 'neg' : ''}" id="ov-balance-val">${money(s.balanceInHand)}</strong>
       </section>
       <section class="kpi-grid" aria-label="Period financial summary">
-        <article class="kpi"><div class="kpi-label">Meal rate</div><div class="kpi-value">${money(s.mealRate, true)}</div><div class="kpi-foot">${num(s.totalMeals)} meals · ${state.members.length} members</div></article>
-        <article class="kpi"><div class="kpi-label">Total expense</div><div class="kpi-value">${money(s.totalExpense)}</div><div class="kpi-foot">${money(s.totalExpense / s.days.length)} per day</div></article>
-        <article class="kpi"><div class="kpi-label">${responsiveLabel('Gross deposits', 'Deposits')}</div><div class="kpi-value">${money(s.totalDeposits)}</div><div class="kpi-foot">Before withdrawals</div></article>
-        <article class="kpi"><div class="kpi-label">Cash withdrawn</div><div class="kpi-value">${money(s.totalCashTaken)}</div><div class="kpi-foot">${money(s.sharedCashTaken)} shared / other</div></article>
+        <article class="kpi"><div class="kpi-label">Meal rate</div><div class="kpi-value" id="ov-kpi-rate-val">${money(s.mealRate, true)}</div><div class="kpi-foot" id="ov-kpi-rate-foot">${num(s.totalMeals)} meals · ${state.members.length} members</div></article>
+        <article class="kpi"><div class="kpi-label">Total expense</div><div class="kpi-value" id="ov-kpi-exp-val">${money(s.totalExpense)}</div><div class="kpi-foot" id="ov-kpi-exp-foot">${money(s.totalExpense / s.days.length)} per day</div></article>
+        <article class="kpi"><div class="kpi-label">${responsiveLabel('Gross deposits', 'Deposits')}</div><div class="kpi-value" id="ov-kpi-dep-val">${money(s.totalDeposits)}</div><div class="kpi-foot">Before withdrawals</div></article>
+        <article class="kpi"><div class="kpi-label">Cash withdrawn</div><div class="kpi-value" id="ov-kpi-wd-val">${money(s.totalCashTaken)}</div><div class="kpi-foot" id="ov-kpi-wd-foot">${money(s.sharedCashTaken)} shared / other</div></article>
       </section>
-      ${starter}
+      <div id="ov-starter">${starterHtml}</div>
       <section class="panel">
         <div class="panel-head stmt-panel-head"><h2>Member statement</h2><button class="link-btn" data-action="go-members">Manage members</button><p class="stmt-formula"><span>Net paid = ${responsiveLabel('gross deposits', 'deposits')} − personal withdrawals.</span> <span>Remaining balance = net paid − meal cost.</span></p></div>
         <div class="table-scroll"><table class="stmt">
           <thead><tr><th>Member</th><th class="num">Meals</th><th class="num">Gross deposits</th><th class="num">Cash withdrawn</th><th class="num">Net paid</th><th class="num">Meal cost</th><th class="num">After meal cost</th><th>Status</th></tr></thead>
-          <tbody>${rows}<tr><td>Extra (shared pool)</td><td class="num" data-label="Meals">—</td><td class="num" data-label="Gross deposits">${money(s.totalExtra)}</td><td class="num" data-label="Cash withdrawn">${money(s.sharedCashTaken)}</td><td class="num ${balClass(s.totalExtra - s.sharedCashTaken)}" data-label="Net paid"><strong>${money(s.totalExtra - s.sharedCashTaken, true)}</strong></td><td class="num" data-label="Meal cost">${money(0)}</td><td class="num ${balClass(s.totalExtra - s.sharedCashTaken)}" data-label="After meal cost">${money(s.totalExtra - s.sharedCashTaken, true)}</td><td data-label="Status"><span class="pill shared">Shared pool</span></td></tr></tbody>
-          <tfoot><tr><td>Total</td><td class="num" data-label="Meals">${num(s.totalMeals)}</td><td class="num" data-label="Gross deposits">${money(s.totalDeposits)}</td><td class="num" data-label="Cash withdrawn">${money(s.totalCashTaken)}</td><td class="num ${balClass(totalNetPaid)}" data-label="Net paid"><strong>${money(totalNetPaid, true)}</strong></td><td class="num" data-label="Meal cost">${money(s.totalCost, true)}</td><td class="num ${balClass(totalNet)}" data-label="After meal cost">${money(totalNet, true)}</td><td data-label="Status">—</td></tr></tfoot>
+          <tbody id="ov-stmt-body">${overviewRowsHtml(s)}</tbody>
+          <tfoot id="ov-stmt-foot"><tr><td>Total</td><td class="num" data-label="Meals" data-stmt-foot-col="meals">${num(s.totalMeals)}</td><td class="num" data-label="Gross deposits" data-stmt-foot-col="deposits">${money(s.totalDeposits)}</td><td class="num" data-label="Cash withdrawn" data-stmt-foot-col="cashTaken">${money(s.totalCashTaken)}</td><td class="num ${balClass(totalNetPaid)}" data-label="Net paid"><strong data-stmt-foot-col="netPaid">${money(totalNetPaid, true)}</strong></td><td class="num" data-label="Meal cost" data-stmt-foot-col="cost">${money(s.totalCost, true)}</td><td class="num ${balClass(totalNet)}" data-label="After meal cost" data-stmt-foot-col="balance">${money(totalNet, true)}</td><td data-label="Status">—</td></tr></tfoot>
         </table></div>
-        <div class="panel-foot"><span class="panel-foot-summary">${s.owingCount ? `<span class="status-segment"><b class="neg">${s.owingCount} owe ${money(s.owingTotal, true)}</b></span>` : '<span class="status-segment"><b>All member balances are settled</b></span>'}${s.creditCount ? `<span class="status-segment"><b class="pos">${s.creditCount} in credit by ${money(s.creditTotal, true)}</b></span>` : ''}<span class="status-segment">${s.settledCount} settled</span></span></div>
+        <div class="panel-foot"><span class="panel-foot-summary" id="ov-stmt-foot-summary">${footSummaryHtml}</span></div>
       </section>
       <section class="two-col">
         <article class="panel"><div class="panel-head cash-flow-head"><div><h2>Cash flow</h2><p>${responsiveLabel('Gross deposits', 'Deposits')}, kitchen expense and withdrawals</p></div><div class="legend"><span><i></i>${responsiveLabel('Gross deposits', 'Deposits')}</span><span><i class="exp"></i>Expense</span><span><i class="taken"></i>Withdrawals</span></div></div>${chartHtml(s)}</article>
-        <article class="panel"><div class="panel-head"><div><h2>Recent activity</h2><p>Tap a day to edit it</p></div><button class="link-btn" data-action="go-log">Open log</button></div><div class="activity">${activity}</div></article>
+        <article class="panel"><div class="panel-head"><div><h2>Recent activity</h2><p>Tap a day to edit it</p></div><button class="link-btn" data-action="go-log">Open log</button></div><div class="activity" id="ov-activity">${activityHtml}</div></article>
       </section>`;
+    const alertsEl = $('#ov-alerts');
+    if (alertsEl) alertsEl.dataset.sig = alertsHtml;
+    const starterEl = $('#ov-starter');
+    if (starterEl) starterEl.dataset.sig = entriesHere === 0 ? 'shown' : 'hidden';
+    const footSumEl = $('#ov-stmt-foot-summary');
+    if (footSumEl) footSumEl.dataset.sig = footSummaryHtml;
+    const actEl = $('#ov-activity');
+    if (actEl) actEl.dataset.sig = activityHtml;
+    root.dataset.page = 'overview';
+  }
+
+  function syncOverviewInPlace(animate = true) {
+    const s = calc();
+    const entriesHere = Object.keys(ensurePeriod(state.currentPeriod).entries).length;
+    setTextChanged($('#ov-period-label'), periodLabel(), animate);
+
+    const alertsHtml = overviewAlertsHtml(s);
+    setHtmlChanged($('#ov-alerts'), alertsHtml, 'sig', alertsHtml, animate);
+
+    const balCard = $('#ov-balance-card');
+    if (balCard) {
+      balCard.classList.remove('balance-negative', 'balance-positive', 'balance-zero');
+      balCard.classList.add(`balance-${s.balanceInHand < 0 ? 'negative' : s.balanceInHand > 0 ? 'positive' : 'zero'}`);
+    }
+    const balWarn = $('#ov-balance-warn');
+    if (balWarn) {
+      const wasHidden = balWarn.hidden;
+      balWarn.hidden = s.balanceInHand >= 0;
+      if (wasHidden && !balWarn.hidden && animate) pulseChangedNode(balWarn);
+    }
+    const balVal = $('#ov-balance-val');
+    if (balVal) {
+      balVal.classList.toggle('neg', s.balanceInHand < 0);
+      setTextChanged(balVal, money(s.balanceInHand), animate);
+    }
+
+    setTextChanged($('#ov-kpi-rate-val'), money(s.mealRate, true), animate);
+    setTextChanged($('#ov-kpi-rate-foot'), `${num(s.totalMeals)} meals · ${state.members.length} members`, animate);
+    setTextChanged($('#ov-kpi-exp-val'), money(s.totalExpense), animate);
+    setTextChanged($('#ov-kpi-exp-foot'), `${money(s.totalExpense / s.days.length)} per day`, animate);
+    setTextChanged($('#ov-kpi-dep-val'), money(s.totalDeposits), animate);
+    setTextChanged($('#ov-kpi-wd-val'), money(s.totalCashTaken), animate);
+    setTextChanged($('#ov-kpi-wd-foot'), `${money(s.sharedCashTaken)} shared / other`, animate);
+
+    const starterEl = $('#ov-starter');
+    const starterSig = entriesHere === 0 ? 'shown' : 'hidden';
+    if (starterEl) {
+      if (starterEl.dataset.sig !== starterSig) {
+        setHtmlChanged(starterEl, overviewStarterHtml(entriesHere), 'sig', starterSig, animate);
+      } else if (entriesHere === 0) {
+        setTextChanged($('#ov-starter-members'), `${state.members.length} members`, animate);
+        setTextChanged($('#ov-starter-date'), fmtDate(defaultEntryDate()), animate);
+      }
+    }
+
+    const tbody = $('#ov-stmt-body');
+    if (tbody) {
+      const domRows = Array.from(tbody.querySelectorAll('tr[data-stmt-member]'));
+      const sameRoster = domRows.length === state.members.length && domRows.every((tr, idx) => tr.dataset.stmtMember === state.members[idx].id);
+      if (sameRoster) {
+        domRows.forEach((tr, idx) => {
+          const m = state.members[idx];
+          const t = s.memberTotals[m.id];
+          const st = statusFor(t.balance);
+          setTextChanged(tr.querySelector('[data-stmt-col="name"]'), m.name, animate);
+          setTextChanged(tr.querySelector('[data-stmt-col="meals"]'), num(t.meals), animate);
+          setTextChanged(tr.querySelector('[data-stmt-col="deposits"]'), money(t.deposits), animate);
+          setTextChanged(tr.querySelector('[data-stmt-col="cashTaken"]'), money(t.cashTaken), animate);
+          const netEl = tr.querySelector('[data-stmt-col="netPaid"]');
+          if (netEl) {
+            netEl.parentElement.className = `num ${balClass(t.netPaid)}`;
+            setTextChanged(netEl, money(t.netPaid, true), animate);
+          }
+          setTextChanged(tr.querySelector('[data-stmt-col="cost"]'), money(t.cost, true), animate);
+          const balEl = tr.querySelector('[data-stmt-col="balance"]');
+          if (balEl) {
+            balEl.className = `num ${balClass(t.balance)}`;
+            setTextChanged(balEl, money(t.balance, true), animate);
+          }
+          const statusEl = tr.querySelector('[data-stmt-col="status"]');
+          if (statusEl) {
+            statusEl.className = `pill ${st.cls}`;
+            setTextChanged(statusEl, st.label, animate);
+          }
+        });
+        const extraRow = tbody.querySelector('tr[data-stmt-extra]');
+        if (extraRow) {
+          const extraNet = s.totalExtra - s.sharedCashTaken;
+          setTextChanged(extraRow.querySelector('[data-stmt-extra-col="deposits"]'), money(s.totalExtra), animate);
+          setTextChanged(extraRow.querySelector('[data-stmt-extra-col="cashTaken"]'), money(s.sharedCashTaken), animate);
+          const exNetEl = extraRow.querySelector('[data-stmt-extra-col="netPaid"]');
+          if (exNetEl) {
+            exNetEl.parentElement.className = `num ${balClass(extraNet)}`;
+            setTextChanged(exNetEl, money(extraNet, true), animate);
+          }
+          const exBalEl = extraRow.querySelector('[data-stmt-extra-col="balance"]');
+          if (exBalEl) {
+            exBalEl.className = `num ${balClass(extraNet)}`;
+            setTextChanged(exBalEl, money(extraNet, true), animate);
+          }
+        }
+      } else {
+        tbody.innerHTML = overviewRowsHtml(s);
+        if (animate) pulseChangedNode(tbody);
+      }
+    }
+
+    const tfoot = $('#ov-stmt-foot');
+    if (tfoot) {
+      const totalNetPaid = round3(s.totalDeposits - s.totalCashTaken);
+      const totalNet = s.totalDeposits - s.totalCost - s.totalCashTaken;
+      setTextChanged(tfoot.querySelector('[data-stmt-foot-col="meals"]'), num(s.totalMeals), animate);
+      setTextChanged(tfoot.querySelector('[data-stmt-foot-col="deposits"]'), money(s.totalDeposits), animate);
+      setTextChanged(tfoot.querySelector('[data-stmt-foot-col="cashTaken"]'), money(s.totalCashTaken), animate);
+      const footNetEl = tfoot.querySelector('[data-stmt-foot-col="netPaid"]');
+      if (footNetEl) {
+        footNetEl.parentElement.className = `num ${balClass(totalNetPaid)}`;
+        setTextChanged(footNetEl, money(totalNetPaid, true), animate);
+      }
+      setTextChanged(tfoot.querySelector('[data-stmt-foot-col="cost"]'), money(s.totalCost, true), animate);
+      const footBalEl = tfoot.querySelector('[data-stmt-foot-col="balance"]');
+      if (footBalEl) {
+        footBalEl.className = `num ${balClass(totalNet)}`;
+        setTextChanged(footBalEl, money(totalNet, true), animate);
+      }
+    }
+
+    const footSummaryHtml = overviewFootSummaryHtml(s);
+    setHtmlChanged($('#ov-stmt-foot-summary'), footSummaryHtml, 'sig', footSummaryHtml, animate);
+
+    const { has, activeDay, activeIdx, hasToday, max } = chartModel(s);
+    const chartEl = $('#cash-flow-chart');
+    const emptyEl = $('#chart-empty');
+    if (emptyEl) emptyEl.hidden = has;
+    [0, 1, 2, 3, 4].forEach((i) => {
+      setTextChanged(root.querySelector(`[data-gridline-val="${i}"]`), compact(max * (1 - i / 4)), animate);
+    });
+    const barsEl = $('#cash-flow-bars');
+    if (barsEl) {
+      const cols = Array.from(barsEl.children);
+      const sharedLen = Math.min(cols.length, s.daily.length);
+      for (let i = 0; i < sharedLen; i++) {
+        const d = s.daily[i];
+        const col = cols[i];
+        col.dataset.chartDate = d.date;
+        col.classList.toggle('is-active', d.date === activeChartDate);
+        const bars = col.querySelectorAll('i');
+        if (bars[0]) bars[0].className = chartBarClass(d.deposits, max);
+        if (bars[1]) bars[1].className = `exp ${chartBarClass(d.expense, max)}`;
+        if (bars[2]) bars[2].className = `taken ${chartBarClass(d.cashTaken, max)}`;
+        let em = col.querySelector('em');
+        const nextEm = i % 5 === 0 || i === s.daily.length - 1 ? String(Number(d.date.slice(8))) : '';
+        if (!em) {
+          em = document.createElement('em');
+          col.appendChild(em);
+        }
+        if (em.textContent !== nextEm) em.textContent = nextEm;
+      }
+      while (barsEl.children.length > s.daily.length) {
+        barsEl.lastElementChild.remove();
+      }
+      for (let i = cols.length; i < s.daily.length; i++) {
+        barsEl.insertAdjacentHTML('beforeend', chartBarColHtml(s.daily[i], i, s.daily.length, max));
+        if (animate && barsEl.lastElementChild) pulseChangedNode(barsEl.lastElementChild);
+      }
+    }
+    if (chartEl && has && !chartEl.classList.contains('is-inview')) observeChartReveal();
+    const readout = $('#chart-readout');
+    if (readout) {
+      if (has) {
+        const hasPopulatedReadout = !!readout.querySelector('[data-chart-field="date"]');
+        if (hasPopulatedReadout && activeDay) {
+          setTextChanged(readout.querySelector('[data-chart-field="date"]'), fmtDate(activeDay.date, { weekday: 'short', day: 'numeric', month: 'short' }), animate);
+          setTextChanged(readout.querySelector('[data-chart-field="deposits"]'), money(activeDay.deposits), animate);
+          setTextChanged(readout.querySelector('[data-chart-field="expense"]'), money(activeDay.expense), animate);
+          setTextChanged(readout.querySelector('[data-chart-field="cashTaken"]'), money(activeDay.cashTaken), animate);
+          const prevBtn = readout.querySelector('[data-chart-step="-1"]');
+          const nextBtn = readout.querySelector('[data-chart-step="1"]');
+          const todayBtn = readout.querySelector('[data-action="chart-today"]');
+          const editBtn = readout.querySelector('[data-action="edit-day"]');
+          const isToday = activeDay.date === todayKey();
+          if (prevBtn) prevBtn.disabled = activeIdx <= 0;
+          if (nextBtn) nextBtn.disabled = activeIdx >= s.daily.length - 1;
+          if (todayBtn) {
+            todayBtn.classList.toggle('is-active', isToday);
+            todayBtn.setAttribute('aria-pressed', String(isToday));
+          }
+          if (editBtn) editBtn.dataset.date = activeDay.date;
+        } else {
+          readout.innerHTML = chartReadoutHtml(activeDay, activeIdx, s.daily.length);
+          if (animate) pulseChangedNode(readout);
+        }
+      } else {
+        const nextEmpty = chartEmptyReadoutHtml(hasToday);
+        if (readout.querySelector('[data-chart-field="date"]') || readout.innerHTML !== nextEmpty) {
+          readout.innerHTML = nextEmpty;
+          if (animate) pulseChangedNode(readout);
+        }
+      }
+    }
+
+    const activityHtml = overviewActivityHtml(s);
+    setHtmlChanged($('#ov-activity'), activityHtml, 'sig', activityHtml, animate);
   }
 
   /* ---------------- Daily log ---------------- */
@@ -683,39 +950,55 @@
     return `<input class="cell ${kind === 'meal' ? '' : 'money'}" type="text" inputmode="decimal" autocomplete="off" placeholder="–" value="${v}" data-kind="${kind}" data-date="${date}" ${member ? `data-member="${esc(member)}"` : ''} data-col="${kind}:${esc(member || '')}" aria-label="${esc(label)}, ${esc(dayLabel(date))}" />`;
   }
 
+  const dailyLogColSig = () => state.members.map((m) => m.id).join(',');
+
+  function dailyLogStructureSig(s) {
+    const visibleDates = s.days.filter((_, i) => logFilter === 'all' || s.daily[i].hasActivity);
+    if (!visibleDates.length) return `empty:${logFilter}`;
+    return `${dailyLogColSig()}|${visibleDates.join(',')}`;
+  }
+
+  function formatTakerText(withdrawals, memberById) {
+    if (!withdrawals || !withdrawals.length) return '–';
+    return withdrawals.map((w) => (memberById ? memberById.get(w.takenBy) : state.members.find((m) => m.id === w.takenBy)?.name) || 'Shared / other').join(', ');
+  }
+
+  function dailyLogRowHtml(s, i, today = todayKey()) {
+    const date = s.days[i];
+    const e = getEntry(date), d = s.daily[i];
+    const isToday = date === today;
+    const meals = state.members.map((m) => `<td>${logInput('meal', date, m.id, e.meals[m.id], `${m.name} meals`)}</td>`).join('');
+    const deps = state.members.map((m, k) => `<td${k === 0 ? ' class="sep"' : ''}>${logInput('deposit', date, m.id, e.deposits[m.id], `${m.name} deposit`)}</td>`).join('');
+    return `<tr class="${isToday ? 'is-today' : ''}">
+      <th class="date-col" scope="row"><button class="date-btn" data-action="edit-day" data-date="${date}" title="Edit this whole day"><b data-date-label>${esc(dayLabel(date))}</b><small><span data-day-num>Day ${i + 1}</span><span class="today" data-today-badge${isToday ? '' : ' hidden'}>Today</span></small></button></th>
+      ${meals}<td class="calc"><span data-out="meals" data-date="${date}">${d.meals ? num(d.meals) : '–'}</span></td>
+      ${deps}<td>${logInput('extra', date, null, e.extra, 'Extra deposit')}</td>
+      <td class="calc"><span data-out="deposits" data-date="${date}">${d.deposits ? money(d.deposits) : '–'}</span></td>
+      <td class="sep">${logInput('expense', date, null, e.expense, 'Kitchen expense')}</td>
+      <td class="calc cash-taken-cell"><button type="button" class="cash-taken-edit" data-action="edit-day" data-date="${date}" aria-label="Manage ${e.withdrawals.length} cash withdrawals for ${esc(dayLabel(date))}"><span data-out="cashTaken" data-date="${date}">${d.cashTaken ? money(d.cashTaken) : '–'}</span><small data-wd-count="${date}">${e.withdrawals.length ? `${e.withdrawals.length} record${e.withdrawals.length === 1 ? '' : 's'}` : 'Add'}</small></button></td>
+      <td class="taken-by" data-taker="${date}">${esc(formatTakerText(e.withdrawals))}</td>
+      <td class="bal ${d.balance < 0 ? 'negative' : ''}"><span data-out="balance" data-date="${date}">${d.hasActivity ? money(d.balance) : '–'}</span></td></tr>`;
+  }
+
   function dailyLogBodyHtml(s) {
     const n = state.members.length;
     const today = todayKey();
     const visibleIndices = s.days.map((_, i) => i).filter((i) => logFilter === 'all' || s.daily[i].hasActivity);
-    const rows = visibleIndices.map((i) => {
-      const date = s.days[i];
-      const e = getEntry(date), d = s.daily[i];
-      const meals = state.members.map((m) => `<td>${logInput('meal', date, m.id, e.meals[m.id], `${m.name} meals`)}</td>`).join('');
-      const deps = state.members.map((m, k) => `<td${k === 0 ? ' class="sep"' : ''}>${logInput('deposit', date, m.id, e.deposits[m.id], `${m.name} deposit`)}</td>`).join('');
-      return `<tr class="${date === today ? 'is-today' : ''}">
-        <th class="date-col" scope="row"><button class="date-btn" data-action="edit-day" data-date="${date}" title="Edit this whole day"><b>${esc(dayLabel(date))}</b><small>Day ${i + 1}${date === today ? '<span class="today">Today</span>' : ''}</small></button></th>
-        ${meals}<td class="calc"><span data-out="meals" data-date="${date}">${d.meals ? num(d.meals) : '–'}</span></td>
-        ${deps}<td>${logInput('extra', date, null, e.extra, 'Extra deposit')}</td>
-        <td class="calc"><span data-out="deposits" data-date="${date}">${d.deposits ? money(d.deposits) : '–'}</span></td>
-        <td class="sep">${logInput('expense', date, null, e.expense, 'Kitchen expense')}</td>
-        <td class="calc cash-taken-cell"><button type="button" class="cash-taken-edit" data-action="edit-day" data-date="${date}" aria-label="Manage ${e.withdrawals.length} cash withdrawals for ${esc(dayLabel(date))}"><span data-out="cashTaken" data-date="${date}">${d.cashTaken ? money(d.cashTaken) : '–'}</span><small>${e.withdrawals.length ? `${e.withdrawals.length} record${e.withdrawals.length === 1 ? '' : 's'}` : 'Add'}</small></button></td>
-        <td class="taken-by" data-taker="${date}">${esc(e.withdrawals.length ? e.withdrawals.map((w) => state.members.find((m) => m.id === w.takenBy)?.name || 'Shared / other').join(', ') : '–')}</td>
-        <td class="bal ${d.balance < 0 ? 'negative' : ''}"><span data-out="balance" data-date="${date}">${d.hasActivity ? money(d.balance) : '–'}</span></td></tr>`;
-    }).join('');
-    const head1 = state.members.map((m) => `<th class="name" title="${esc(m.name)}">${esc(m.name)}</th>`).join('');
+    const rows = visibleIndices.map((i) => dailyLogRowHtml(s, i, today)).join('');
+    const head1 = state.members.map((m) => `<th class="name g-meals" data-head-meal-member="${esc(m.id)}" title="${esc(m.name)}">${esc(m.name)}</th>`).join('');
     const totMeals = state.members.map((m) => `<td data-tot-meals="${esc(m.id)}">${num(s.memberTotals[m.id].meals)}</td>`).join('');
     const totDeps = state.members.map((m, k) => `<td${k === 0 ? ' class="sep"' : ''} data-tot-deps="${esc(m.id)}">${money(s.memberTotals[m.id].deposits)}</td>`).join('');
-    const head2 = state.members.map((m) => `<th class="name g-dep" title="${esc(m.name)}">${esc(m.name)}</th>`).join('');
+    const head2 = state.members.map((m) => `<th class="name g-dep" data-head-dep-member="${esc(m.id)}" title="${esc(m.name)}">${esc(m.name)}</th>`).join('');
     return rows
       ? `<div class="log-scroll"><table class="log-table">
           <thead>
             <tr><th class="date-col" rowspan="2">Date</th><th class="g-meals" colspan="${n + 1}">Meals</th><th class="g-dep" colspan="${n + 2}">Gross deposits (৳)</th><th class="g-exp" rowspan="2">Expense (৳)</th><th class="g-taken" colspan="2">Withdrawals</th><th class="g-bal" rowspan="2">Balance (৳)</th></tr>
-            <tr>${head1.replace(/class="name"/g, 'class="name g-meals"')}<th class="g-meals">Total</th>${head2}<th class="g-dep">Extra</th><th class="g-dep">Total</th><th class="g-taken">Amount (৳)</th><th class="g-taken">Taken by</th></tr>
+            <tr>${head1}<th class="g-meals">Total</th>${head2}<th class="g-dep">Extra</th><th class="g-dep">Total</th><th class="g-taken">Amount (৳)</th><th class="g-taken">Taken by</th></tr>
           </thead>
           <tbody>${rows}</tbody>
           <tfoot><tr><th class="date-col" scope="row">Period total</th>${totMeals}<td id="lt-meals">${num(s.totalMeals)}</td>${totDeps}<td id="lt-extra">${money(s.totalExtra)}</td><td id="lt-dep">${money(s.totalDeposits)}</td><td id="lt-exp" class="sep">${money(s.totalExpense)}</td><td id="lt-taken">${money(s.totalCashTaken)}</td><td>—</td><td id="lt-bal">${money(s.balanceInHand)}</td></tr></tfoot>
         </table></div>`
-      : `<div class="empty"><strong>No active days recorded in this period</strong><p>Switch to all days or record an entry to get started.</p><div class="empty-actions"><button type="button" class="btn btn-quiet btn-sm" data-log-filter="all">Show all days</button><button type="button" class="btn btn-primary btn-sm" data-action="quick-add">Record entry</button></div></div>`;
+      : `<div class="empty"><strong>No active days recorded in this period</strong><p>Switch to all days or record an entry to get started.</p><div class="empty-actions"><button type="button" class="btn btn-quiet btn-sm" data-log-filter="all">Show all days</button><button type="button" class="btn btn-primary btn-sm" data-action="quick-add">${icon('plus')}Record entry</button></div></div>`;
   }
 
   function replayAnim(el, cls = 'is-animating') {
@@ -740,8 +1023,13 @@
       if (seq !== logFilterSeq) return;
       const target = $('#log-body-wrap');
       if (!target) return;
+      const s = calc();
+      const hasRows = s.days.some((_, i) => logFilter === 'all' || s.daily[i].hasActivity);
       target.classList.remove('is-leaving');
-      target.innerHTML = dailyLogBodyHtml(calc());
+      target.dataset.logSig = dailyLogStructureSig(s);
+      target.dataset.colSig = hasRows ? dailyLogColSig() : '';
+      target.dataset.emptyFilter = hasRows ? '' : logFilter;
+      target.innerHTML = dailyLogBodyHtml(s);
       replayAnim(target, 'is-animating');
     };
     if (prefersReducedMotion()) { swap(); return; }
@@ -753,6 +1041,8 @@
   function renderDailyLog() {
     const s = calc();
     const bodyHtml = dailyLogBodyHtml(s);
+    const sig = dailyLogStructureSig(s);
+    const hasRows = s.days.some((_, i) => logFilter === 'all' || s.daily[i].hasActivity);
     root.innerHTML = `
       <section class="page-heading"><div><h1>Daily log</h1><p>Type straight into the grid, or tap a date to fill in a whole day at once. Everything saves as you go.</p></div>
         <div class="heading-actions"><button class="btn btn-quiet" data-action="import-file">${icon('upload')}Import Excel</button><button class="btn btn-quiet" data-action="export-excel">${icon('download')}Export Excel</button></div></section>
@@ -763,10 +1053,10 @@
       </section>
       <section class="panel">
         <div class="log-tools">
-          <div><strong>${periodLabel()} · <span id="log-active-summary">${activeDaysText(s)}</span></strong></div>
+          <div><strong><span id="log-period-label">${periodLabel()}</span> · <span id="log-active-summary">${activeDaysText(s)}</span></strong></div>
           <div class="log-tools-actions">
             <div class="seg seg-sm" role="group" aria-label="Filter days">
-              <button type="button" data-log-filter="all" aria-pressed="${logFilter === 'all'}">All (${s.days.length})</button>
+              <button type="button" data-log-filter="all" aria-pressed="${logFilter === 'all'}">All (<span id="log-all-count">${s.days.length}</span>)</button>
               <button type="button" data-log-filter="active" aria-pressed="${logFilter === 'active'}">Active (<span id="log-active-count">${s.activeDays}</span>)</button>
             </div>
             <button type="button" class="btn btn-quiet btn-sm" data-action="jump-today" title="Jump to today in the daily log">Today</button>
@@ -775,33 +1065,207 @@
         <div class="log-body-wrap" id="log-body-wrap">${bodyHtml}</div>
         <div class="log-note"><b>How it’s calculated:</b> a member’s net paid = their gross deposits − withdrawals assigned to them. Their remaining balance = net paid − meal cost. Shared / other withdrawals reduce shared cash and cash in hand only.</div>
       </section>`;
+    const wrap = $('#log-body-wrap');
+    if (wrap) {
+      wrap.dataset.logSig = sig;
+      wrap.dataset.colSig = hasRows ? dailyLogColSig() : '';
+      wrap.dataset.emptyFilter = hasRows ? '' : logFilter;
+    }
+    root.dataset.page = 'log';
   }
 
-  function updateLogComputed() {
+  function updateLogComputed(animate = false) {
     const s = calc();
-    const set = (sel, text) => { const el = root.querySelector(sel); if (el) el.textContent = text; };
+    const set = (sel, text) => setTextChanged(root.querySelector(sel), text, animate);
+    const memberById = new Map(state.members.map((m) => [m.id, m.name]));
     s.daily.forEach((d) => {
       set(`[data-out="meals"][data-date="${d.date}"]`, d.meals ? num(d.meals) : '–');
       set(`[data-out="deposits"][data-date="${d.date}"]`, d.deposits ? money(d.deposits) : '–');
       const b = root.querySelector(`[data-out="balance"][data-date="${d.date}"]`);
-      if (b) { b.textContent = d.hasActivity ? money(d.balance) : '–'; b.parentElement.classList.toggle('negative', d.balance < 0); }
+      if (b) {
+        b.parentElement.classList.toggle('negative', d.balance < 0);
+        setTextChanged(b, d.hasActivity ? money(d.balance) : '–', animate);
+      }
       set(`[data-out="cashTaken"][data-date="${d.date}"]`, d.cashTaken ? money(d.cashTaken) : '–');
-      const takerCell = root.querySelector(`[data-taker="${d.date}"]`);
-      if (takerCell) takerCell.textContent = d.withdrawals.length
-        ? d.withdrawals.map((w) => state.members.find((m) => m.id === w.takenBy)?.name || 'Shared / other').join(', ')
-        : '–';
+      set(`[data-taker="${d.date}"]`, formatTakerText(d.withdrawals, memberById));
     });
     set('#ls-meals', num(s.totalMeals)); set('#ls-deposits', money(s.totalDeposits)); set('#ls-meal-rate', money(s.mealRate, true));
     set('#log-active-summary', activeDaysText(s));
     set('#log-active-count', String(s.activeDays));
     set('#lt-meals', num(s.totalMeals)); set('#lt-extra', money(s.totalExtra)); set('#lt-dep', money(s.totalDeposits)); set('#lt-exp', money(s.totalExpense)); set('#lt-taken', money(s.totalCashTaken)); set('#lt-bal', money(s.balanceInHand));
     state.members.forEach((m) => {
-      set(`[data-tot-meals="${m.id}"]`, num(s.memberTotals[m.id].meals));
-      set(`[data-tot-deps="${m.id}"]`, money(s.memberTotals[m.id].deposits));
+      set(`[data-tot-meals="${CSS.escape(m.id)}"]`, num(s.memberTotals[m.id].meals));
+      set(`[data-tot-deps="${CSS.escape(m.id)}"]`, money(s.memberTotals[m.id].deposits));
     });
   }
 
+  function syncDailyLogInPlace(animate = true) {
+    const s = calc();
+    setTextChanged($('#log-period-label'), periodLabel(), animate);
+    setTextChanged($('#log-all-count'), String(s.days.length), animate);
+    setTextChanged($('#ls-meals'), num(s.totalMeals), animate);
+    setTextChanged($('#ls-deposits'), money(s.totalDeposits), animate);
+    setTextChanged($('#ls-meal-rate'), money(s.mealRate, true), animate);
+    setTextChanged($('#log-active-summary'), activeDaysText(s), animate);
+    setTextChanged($('#log-active-count'), String(s.activeDays), animate);
+    root.querySelectorAll('.log-tools-actions [data-log-filter]').forEach((btn) => {
+      btn.setAttribute('aria-pressed', String(btn.dataset.logFilter === logFilter));
+    });
+
+    const wrap = $('#log-body-wrap');
+    if (!wrap) return;
+    const nextSig = dailyLogStructureSig(s);
+    const colSig = dailyLogColSig();
+    const visibleIndices = s.days.map((_, i) => i).filter((i) => logFilter === 'all' || s.daily[i].hasActivity);
+    const tbody = wrap.querySelector('.log-table tbody');
+
+    if (tbody && wrap.dataset.colSig === colSig && visibleIndices.length > 0) {
+      wrap.dataset.logSig = nextSig;
+      wrap.dataset.emptyFilter = '';
+      const today = todayKey();
+      const memberById = new Map(state.members.map((m) => [m.id, m.name]));
+
+      state.members.forEach((m) => {
+        const mealHead = wrap.querySelector(`[data-head-meal-member="${CSS.escape(m.id)}"]`);
+        if (mealHead) {
+          mealHead.title = m.name;
+          setTextChanged(mealHead, m.name, animate);
+        }
+        const depHead = wrap.querySelector(`[data-head-dep-member="${CSS.escape(m.id)}"]`);
+        if (depHead) {
+          depHead.title = m.name;
+          setTextChanged(depHead, m.name, animate);
+        }
+      });
+
+      const existingRows = Array.from(tbody.children);
+      const sharedLen = Math.min(existingRows.length, visibleIndices.length);
+      for (let r = 0; r < sharedLen; r++) {
+        const tr = existingRows[r];
+        const dayIdx = visibleIndices[r];
+        const date = s.days[dayIdx];
+        const e = getEntry(date);
+        const d = s.daily[dayIdx];
+        const isToday = date === today;
+
+        tr.classList.toggle('is-today', isToday);
+        const dateBtn = tr.querySelector('.date-btn');
+        if (dateBtn) dateBtn.dataset.date = date;
+        setTextChanged(tr.querySelector('[data-date-label]'), dayLabel(date), animate);
+        setTextChanged(tr.querySelector('[data-day-num]'), `Day ${dayIdx + 1}`, animate);
+        const todayBadge = tr.querySelector('[data-today-badge]');
+        if (todayBadge) {
+          const wasHidden = todayBadge.hidden;
+          todayBadge.hidden = !isToday;
+          if (wasHidden && isToday && animate) pulseChangedNode(todayBadge);
+        }
+
+        tr.querySelectorAll('input.cell[data-kind]').forEach((inp) => {
+          const kind = inp.dataset.kind;
+          const memberId = inp.dataset.member || '';
+          inp.dataset.date = date;
+          const baseLabel = kind === 'meal' ? `${memberById.get(memberId) || ''} meals`
+            : kind === 'deposit' ? `${memberById.get(memberId) || ''} deposit`
+            : kind === 'extra' ? 'Extra deposit'
+            : 'Kitchen expense';
+          inp.setAttribute('aria-label', `${baseLabel}, ${dayLabel(date)}`);
+          if (document.activeElement === inp) return;
+          const rawVal = kind === 'meal' ? e.meals[memberId]
+            : kind === 'deposit' ? e.deposits[memberId]
+            : e[kind];
+          const nextStr = nonNegative(rawVal) > 0 ? String(rawVal) : '';
+          if (inp.value !== nextStr) {
+            inp.value = nextStr;
+            if (animate) pulseChangedNode(inp);
+          }
+        });
+
+        const outMeals = tr.querySelector('[data-out="meals"]');
+        if (outMeals) {
+          outMeals.dataset.date = date;
+          setTextChanged(outMeals, d.meals ? num(d.meals) : '–', animate);
+        }
+        const outDeps = tr.querySelector('[data-out="deposits"]');
+        if (outDeps) {
+          outDeps.dataset.date = date;
+          setTextChanged(outDeps, d.deposits ? money(d.deposits) : '–', animate);
+        }
+        const wdBtn = tr.querySelector('.cash-taken-edit');
+        if (wdBtn) {
+          wdBtn.dataset.date = date;
+          wdBtn.setAttribute('aria-label', `Manage ${e.withdrawals.length} cash withdrawals for ${dayLabel(date)}`);
+        }
+        const outTaken = tr.querySelector('[data-out="cashTaken"]');
+        if (outTaken) {
+          outTaken.dataset.date = date;
+          setTextChanged(outTaken, d.cashTaken ? money(d.cashTaken) : '–', animate);
+        }
+        const wdCountEl = tr.querySelector('[data-wd-count]');
+        if (wdCountEl) {
+          wdCountEl.dataset.wdCount = date;
+          setTextChanged(wdCountEl, e.withdrawals.length ? `${e.withdrawals.length} record${e.withdrawals.length === 1 ? '' : 's'}` : 'Add', animate);
+        }
+        const takerEl = tr.querySelector('[data-taker]');
+        if (takerEl) {
+          takerEl.dataset.taker = date;
+          setTextChanged(takerEl, formatTakerText(e.withdrawals, memberById), animate);
+        }
+        const outBal = tr.querySelector('[data-out="balance"]');
+        if (outBal) {
+          outBal.dataset.date = date;
+          outBal.parentElement.classList.toggle('negative', d.balance < 0);
+          setTextChanged(outBal, d.hasActivity ? money(d.balance) : '–', animate);
+        }
+      }
+
+      while (tbody.children.length > visibleIndices.length) {
+        tbody.lastElementChild.remove();
+      }
+      for (let r = existingRows.length; r < visibleIndices.length; r++) {
+        tbody.insertAdjacentHTML('beforeend', dailyLogRowHtml(s, visibleIndices[r], today));
+        if (animate && tbody.lastElementChild) pulseChangedNode(tbody.lastElementChild);
+      }
+
+      const setFoot = (sel, text) => setTextChanged(wrap.querySelector(sel), text, animate);
+      setFoot('#lt-meals', num(s.totalMeals));
+      setFoot('#lt-extra', money(s.totalExtra));
+      setFoot('#lt-dep', money(s.totalDeposits));
+      setFoot('#lt-exp', money(s.totalExpense));
+      setFoot('#lt-taken', money(s.totalCashTaken));
+      setFoot('#lt-bal', money(s.balanceInHand));
+      state.members.forEach((m) => {
+        setFoot(`[data-tot-meals="${CSS.escape(m.id)}"]`, num(s.memberTotals[m.id].meals));
+        setFoot(`[data-tot-deps="${CSS.escape(m.id)}"]`, money(s.memberTotals[m.id].deposits));
+      });
+    } else if (visibleIndices.length === 0) {
+      if (wrap.dataset.emptyFilter !== logFilter) {
+        wrap.dataset.logSig = nextSig;
+        wrap.dataset.colSig = '';
+        wrap.dataset.emptyFilter = logFilter;
+        wrap.innerHTML = dailyLogBodyHtml(s);
+        if (animate) pulseChangedNode(wrap);
+      }
+    } else if (wrap.dataset.logSig !== nextSig || wrap.dataset.colSig !== colSig) {
+      wrap.dataset.logSig = nextSig;
+      wrap.dataset.colSig = colSig;
+      wrap.dataset.emptyFilter = '';
+      wrap.innerHTML = dailyLogBodyHtml(s);
+      if (animate) pulseChangedNode(wrap);
+    }
+  }
+
   /* ---------------- Members ---------------- */
+  const memberInitials = (name) => String(name || '').trim().split(/\s+/).slice(0, 2).map((p) => p[0]).join('').toUpperCase() || '?';
+
+  function memberFilterTilesData(s) {
+    return [
+      { key: 'all', label: 'All members', count: state.members.length, countClass: '', sub: `${state.members.length} total` },
+      { key: 'owing', label: 'Owing', count: s.owingCount, countClass: s.owingCount ? 'neg' : '', sub: s.owingCount ? money(s.owingTotal, true) : 'All settled' },
+      { key: 'credit', label: 'In credit', count: s.creditCount, countClass: s.creditCount ? 'pos' : '', sub: s.creditCount ? money(s.creditTotal, true) : 'None' },
+      { key: 'settled', label: 'Settled', count: s.settledCount, countClass: '', sub: s.settledCount === state.members.length ? 'All clear' : 'Balanced' }
+    ];
+  }
+
   function membersResultsData(s) {
     const filteredMembers = state.members.filter((m) => {
       if (memberFilter === 'all') return true;
@@ -810,25 +1274,24 @@
     const cards = filteredMembers.map((m) => {
       const i = state.members.indexOf(m);
       const t = s.memberTotals[m.id], st = statusFor(t.balance);
-      const initials = m.name.trim().split(/\s+/).slice(0, 2).map((p) => p[0]).join('').toUpperCase() || '?';
-      return `<article class="member-card">
-        <div class="member-top"><div class="avatar t${i % 4}">${esc(initials)}</div><div class="member-name"><strong>${esc(m.name)}</strong><span>${num(t.meals)} meals this period</span></div></div>
+      return `<article class="member-card" data-member-card-id="${esc(m.id)}">
+        <div class="member-top"><div class="avatar t${i % 4}" data-member-field="avatar">${esc(memberInitials(m.name))}</div><div class="member-name"><strong data-member-field="name">${esc(m.name)}</strong><span data-member-field="meals-sub">${num(t.meals)} meals this period</span></div></div>
         <section class="member-net" aria-label="${esc(m.name)} net paid calculation">
           <div class="member-net-head"><span>Net paid</span><span class="member-net-hint">Deposits minus withdrawals</span></div>
-          <strong class="member-net-value ${balClass(t.netPaid)}">${money(t.netPaid, true)}</strong>
-          <div class="member-net-breakdown"><span>Deposited <b>${money(t.deposits)}</b></span><span>Cash withdrawn <b>${money(t.cashTaken)}</b></span></div>
+          <strong class="member-net-value ${balClass(t.netPaid)}" data-member-field="netPaid">${money(t.netPaid, true)}</strong>
+          <div class="member-net-breakdown"><span>Deposited <b data-member-field="deposits">${money(t.deposits)}</b></span><span>Cash withdrawn <b data-member-field="cashTaken">${money(t.cashTaken)}</b></span></div>
         </section>
         <div class="member-settlement">
-          <div class="member-settlement-cost"><span>Meal cost</span><b>${money(t.cost, true)}</b></div>
-          <div class="member-settlement-balance"><span>Remaining after meals</span><div><strong class="${balClass(t.balance)}">${money(Math.abs(t.balance), true)}</strong><span class="pill ${st.cls}">${st.label}</span></div></div>
+          <div class="member-settlement-cost"><span>Meal cost</span><b data-member-field="cost">${money(t.cost, true)}</b></div>
+          <div class="member-settlement-balance"><span>Remaining after meals</span><div><strong class="${balClass(t.balance)}" data-member-field="balance">${money(Math.abs(t.balance), true)}</strong><span class="pill ${st.cls}" data-member-field="status">${st.label}</span></div></div>
         </div>
-        <div class="member-actions"><button class="btn btn-quiet btn-sm" data-action="edit-member" data-member="${esc(m.id)}">Rename</button><button class="btn btn-danger btn-sm" data-action="remove-member" data-member="${esc(m.id)}">Remove</button></div></article>`;
+        <div class="member-actions"><button class="btn btn-quiet btn-sm" data-action="edit-member" data-member="${esc(m.id)}">${icon('edit')}Rename</button><button class="btn btn-danger btn-sm" data-action="remove-member" data-member="${esc(m.id)}">${icon('trash')}Remove</button></div></article>`;
     }).join('');
     const gridHtml = cards
       ? `<section class="member-grid">${cards}</section>`
       : `<section class="panel"><div class="empty"><strong>No members match this filter</strong><p>Switch back to all members to view everyone.</p></div></section>`;
     const metaHtml = `<span class="members-toolbar-hint">Showing <b id="member-filter-count">${filteredMembers.length}</b> of <span id="member-filter-total">${state.members.length}</span> members</span><button type="button" class="link-btn member-reset-link${memberFilter !== 'all' ? ' is-visible' : ''}" id="member-reset-link" data-member-filter="all"${memberFilter === 'all' ? ' tabindex="-1" aria-hidden="true"' : ''}>Show all members</button>`;
-    return { filteredCount: filteredMembers.length, gridHtml, metaHtml };
+    return { filteredMembers, filteredCount: filteredMembers.length, gridHtml, metaHtml };
   }
 
   function applyMemberFilter(nextFilter) {
@@ -847,8 +1310,8 @@
     const { filteredCount, gridHtml } = membersResultsData(s);
     const countEl = $('#member-filter-count');
     const totalEl = $('#member-filter-total');
-    if (countEl) countEl.textContent = String(filteredCount);
-    if (totalEl) totalEl.textContent = String(state.members.length);
+    if (countEl) setTextChanged(countEl, String(filteredCount), true);
+    if (totalEl) setTextChanged(totalEl, String(state.members.length), true);
     const resetLink = $('#member-reset-link');
     if (resetLink) {
       const showReset = memberFilter !== 'all';
@@ -880,15 +1343,10 @@
   function renderMembers() {
     const s = calc();
     const { gridHtml, metaHtml } = membersResultsData(s);
-    const filterCards = [
-      { key: 'all', label: 'All members', count: state.members.length, countClass: '', sub: `${state.members.length} total` },
-      { key: 'owing', label: 'Owing', count: s.owingCount, countClass: s.owingCount ? 'neg' : '', sub: s.owingCount ? money(s.owingTotal, true) : 'All settled' },
-      { key: 'credit', label: 'In credit', count: s.creditCount, countClass: s.creditCount ? 'pos' : '', sub: s.creditCount ? money(s.creditTotal, true) : 'None' },
-      { key: 'settled', label: 'Settled', count: s.settledCount, countClass: '', sub: s.settledCount === state.members.length ? 'All clear' : 'Balanced' }
-    ].map((f) => `
+    const filterCards = memberFilterTilesData(s).map((f) => `
       <button type="button" class="member-filter-tile card ${memberFilter === f.key ? 'is-active' : ''}" data-member-filter="${f.key}" aria-pressed="${memberFilter === f.key}">
         <div class="tile-top"><span class="tile-label">${f.label}</span><span class="tile-dot ${f.key}"></span></div>
-        <div class="tile-main"><strong class="tile-val ${f.countClass}">${f.count}</strong><span class="tile-sub">${f.sub}</span></div>
+        <div class="tile-main"><strong class="tile-val ${f.countClass}" data-tile-val="${f.key}">${f.count}</strong><span class="tile-sub" data-tile-sub="${f.key}">${f.sub}</span></div>
       </button>
     `).join('');
 
@@ -900,31 +1358,110 @@
       </section>
       <div class="member-results" id="member-results">${gridHtml}</div>
       <p class="member-remove-note">Renaming keeps a member’s history. Removing deletes their meals and deposits from every saved period, but you can undo right after.</p>`;
+    root.dataset.page = 'members';
   }
 
-  function pushSectionHtml(cloudConnected) {
+  function syncMembersInPlace(animate = true) {
+    const s = calc();
+    memberFilterTilesData(s).forEach((f) => {
+      const tile = root.querySelector(`.member-filter-tile[data-member-filter="${f.key}"]`);
+      if (tile) {
+        const active = memberFilter === f.key;
+        tile.classList.toggle('is-active', active);
+        tile.setAttribute('aria-pressed', String(active));
+      }
+      const valEl = root.querySelector(`[data-tile-val="${f.key}"]`);
+      if (valEl) {
+        valEl.className = `tile-val ${f.countClass}`;
+        setTextChanged(valEl, String(f.count), animate);
+      }
+      setTextChanged(root.querySelector(`[data-tile-sub="${f.key}"]`), f.sub, animate);
+    });
+
+    const { filteredMembers, filteredCount, gridHtml } = membersResultsData(s);
+    setTextChanged($('#member-filter-count'), String(filteredCount), animate);
+    setTextChanged($('#member-filter-total'), String(state.members.length), animate);
+    const resetLink = $('#member-reset-link');
+    if (resetLink) {
+      const showReset = memberFilter !== 'all';
+      resetLink.classList.toggle('is-visible', showReset);
+      if (showReset) { resetLink.removeAttribute('tabindex'); resetLink.removeAttribute('aria-hidden'); }
+      else { resetLink.setAttribute('tabindex', '-1'); resetLink.setAttribute('aria-hidden', 'true'); }
+    }
+
+    const resultsEl = $('#member-results');
+    if (!resultsEl) return;
+    const domCards = Array.from(resultsEl.querySelectorAll('.member-card[data-member-card-id]'));
+    const sameVisible = filteredMembers.length > 0
+      && domCards.length === filteredMembers.length
+      && domCards.every((card, idx) => card.dataset.memberCardId === filteredMembers[idx].id);
+    if (sameVisible) {
+      domCards.forEach((card, idx) => {
+        const m = filteredMembers[idx];
+        const i = state.members.indexOf(m);
+        const t = s.memberTotals[m.id], st = statusFor(t.balance);
+        const avatarEl = card.querySelector('[data-member-field="avatar"]');
+        if (avatarEl) {
+          avatarEl.className = `avatar t${i % 4}`;
+          setTextChanged(avatarEl, memberInitials(m.name), animate);
+        }
+        setTextChanged(card.querySelector('[data-member-field="name"]'), m.name, animate);
+        setTextChanged(card.querySelector('[data-member-field="meals-sub"]'), `${num(t.meals)} meals this period`, animate);
+        const netSection = card.querySelector('.member-net');
+        if (netSection) netSection.setAttribute('aria-label', `${m.name} net paid calculation`);
+        const netEl = card.querySelector('[data-member-field="netPaid"]');
+        if (netEl) {
+          netEl.className = `member-net-value ${balClass(t.netPaid)}`;
+          setTextChanged(netEl, money(t.netPaid, true), animate);
+        }
+        setTextChanged(card.querySelector('[data-member-field="deposits"]'), money(t.deposits), animate);
+        setTextChanged(card.querySelector('[data-member-field="cashTaken"]'), money(t.cashTaken), animate);
+        setTextChanged(card.querySelector('[data-member-field="cost"]'), money(t.cost, true), animate);
+        const balEl = card.querySelector('[data-member-field="balance"]');
+        if (balEl) {
+          balEl.className = balClass(t.balance);
+          setTextChanged(balEl, money(Math.abs(t.balance), true), animate);
+        }
+        const statusEl = card.querySelector('[data-member-field="status"]');
+        if (statusEl) {
+          statusEl.className = `pill ${st.cls}`;
+          setTextChanged(statusEl, st.label, animate);
+        }
+      });
+    } else {
+      const prevEmptySig = filteredMembers.length === 0 ? 'empty' : '';
+      if (prevEmptySig && resultsEl.querySelector('.empty') && domCards.length === 0) return;
+      resultsEl.innerHTML = gridHtml;
+      if (animate) pulseChangedNode(resultsEl);
+    }
+  }
+
+  function pushCardState(cloudConnected) {
     if (!cloudConnected) {
-      return `
-        <article class="card"><h2>Background notifications</h2><p>Get 11:00 PM meal reminders and cloud sync alerts even when the app is closed.</p>
-          <div class="callout"><strong>Connect Cloud sync first</strong>Sign in to Supabase in the Cloud sync card to register this device for push notifications.</div>
-        </article>`;
+      return {
+        sig: 'disconnected',
+        html: `<h2>Background notifications</h2><p>Get 11:00 PM meal reminders and cloud sync alerts even when the app is closed.</p>
+          <div class="callout"><strong>Connect Cloud sync first</strong>Sign in to Supabase in the Cloud sync card to register this device for push notifications.</div>`
+      };
     }
     if (!pushStatus && window.HLPush) {
       refreshPushStatus(true);
-      return `
-        <article class="card"><h2>Background notifications</h2><p>Get 11:00 PM meal reminders and cloud sync alerts even when the app is closed.</p>
-          <div class="setting-row"><div><strong>Status</strong><span>Checking device support…</span></div></div>
-        </article>`;
+      return {
+        sig: 'checking',
+        html: `<h2>Background notifications</h2><p>Get 11:00 PM meal reminders and cloud sync alerts even when the app is closed.</p>
+          <div class="setting-row"><div><strong>Status</strong><span>Checking device support…</span></div></div>`
+      };
     }
     const ps = pushStatus || { supported: false, iosNeedsInstall: false, permission: 'default', subscribed: false, timezone: 'UTC', prefs: { notifyMealReminder: true, notifySyncUpdates: true } };
     if (!ps.supported) {
       const msg = ps.iosNeedsInstall
         ? '<strong>Add to Home Screen on iPhone / iPad</strong>Tap Share → Add to Home Screen, then open the installed app to turn on background notifications.'
         : '<strong>Not supported in this browser</strong>Open Hostel Ledger in a modern browser that supports Web Push notifications.';
-      return `
-        <article class="card"><h2>Background notifications</h2><p>Get 11:00 PM meal reminders and cloud sync alerts even when the app is closed.</p>
-          <div class="callout">${msg}</div>
-        </article>`;
+      return {
+        sig: `unsupported:${ps.iosNeedsInstall ? 'ios' : 'web'}`,
+        html: `<h2>Background notifications</h2><p>Get 11:00 PM meal reminders and cloud sync alerts even when the app is closed.</p>
+          <div class="callout">${msg}</div>`
+      };
     }
     const blocked = ps.permission === 'denied';
     const statusLabel = ps.subscribed
@@ -933,55 +1470,64 @@
         ? '<span class="val val-bad">Blocked in browser settings</span>'
         : '<span>Off on this device</span>';
     const toggleBtn = ps.subscribed
-      ? `<button class="btn btn-quiet btn-sm" data-action="push-disable" ${pushBusy ? 'disabled' : ''}>${pushBusy ? 'Working…' : 'Disable'}</button>`
-      : `<button class="btn btn-primary btn-sm" data-action="push-enable" ${pushBusy || blocked ? 'disabled' : ''}>${pushBusy ? 'Enabling…' : 'Enable notifications'}</button>`;
+      ? `<button class="btn btn-quiet btn-sm" data-action="push-disable" ${pushBusy ? 'disabled' : ''}>${icon('bellOff')}<span>${pushBusy ? 'Working…' : 'Disable'}</span></button>`
+      : `<button class="btn btn-primary btn-sm" data-action="push-enable" ${pushBusy || blocked ? 'disabled' : ''}>${icon('bell')}<span>${pushBusy ? 'Enabling…' : 'Enable notifications'}</span></button>`;
     const prefsHtml = ps.subscribed ? `
-      <div class="setting-row"><div><strong>11 PM meal reminder</strong><span>Notify at 11:00 PM (${esc(ps.timezone)}) if meals are missing.</span></div><button type="button" class="switch-btn" role="switch" aria-checked="${ps.prefs.notifyMealReminder ? 'true' : 'false'}" aria-label="11 PM meal reminder" data-push-pref="notifyMealReminder" ${pushBusy ? 'disabled' : ''}><span></span></button></div>
-      <div class="setting-row"><div><strong>Cloud sync updates</strong><span>Notify when hostel mates sync changes.</span></div><button type="button" class="switch-btn" role="switch" aria-checked="${ps.prefs.notifySyncUpdates ? 'true' : 'false'}" aria-label="Cloud sync updates" data-push-pref="notifySyncUpdates" ${pushBusy ? 'disabled' : ''}><span></span></button></div>
-      <div class="setting-row"><div><strong>Test notification</strong><span>Verify closed-app push delivery on this device.</span></div><button class="btn btn-quiet btn-sm" data-action="push-test" ${pushBusy ? 'disabled' : ''}>Send test</button></div>
+      <div class="setting-row setting-row-switch"><div><strong>11 PM meal reminder</strong><span>Notify at 11:00 PM (${esc(ps.timezone)}) if meals are missing.</span></div><button type="button" class="switch-btn" role="switch" aria-checked="${ps.prefs.notifyMealReminder ? 'true' : 'false'}" aria-label="11 PM meal reminder" data-push-pref="notifyMealReminder" ${pushBusy ? 'disabled' : ''}><span></span></button></div>
+      <div class="setting-row setting-row-switch"><div><strong>Cloud sync updates</strong><span>Notify when hostel mates sync changes.</span></div><button type="button" class="switch-btn" role="switch" aria-checked="${ps.prefs.notifySyncUpdates ? 'true' : 'false'}" aria-label="Cloud sync updates" data-push-pref="notifySyncUpdates" ${pushBusy ? 'disabled' : ''}><span></span></button></div>
     ` : blocked ? `<div class="callout"><strong>Permission blocked</strong>Allow notifications for this site in your browser or OS settings, then reload.</div>` : '';
-    return `
-      <article class="card"><h2>Background notifications</h2><p>Get 11:00 PM meal reminders and cloud sync alerts even when the app is closed.</p>
+    return {
+      sig: `ready:${ps.subscribed ? '1' : '0'}:${blocked ? '1' : '0'}:${ps.timezone}`,
+      html: `<h2>Background notifications</h2><p>Get 11:00 PM meal reminders and cloud sync alerts even when the app is closed.</p>
         <div class="setting-row"><div><strong>Status</strong>${statusLabel}</div>${toggleBtn}</div>
-        ${prefsHtml}
-      </article>`;
+        ${prefsHtml}`
+    };
+  }
+
+  function cloudCardInnerHtml(cloudConnected) {
+    const syncText = cloudConnected && cloudStatus.text ? cloudStatus.text : 'Connected';
+    return `<h2>Cloud sync</h2><p>Keeps the same mess data on every hostel mate’s phone. It works offline and syncs when you’re back online.</p>
+      ${cloudConnected ? `
+        <div class="setting-row"><div><strong>Status</strong><span class="val ${cloudStatusValClass(cloudStatus.cls)} js-cloud-status"><span class="js-cloud-status-text">${esc(syncText)}</span> · <span id="sb-connected-email">${esc(window.HLCloud.getConfig().email)}</span></span></div><button class="btn btn-quiet btn-sm" data-action="supabase-disconnect">${icon('unlink')}Disconnect</button></div>
+        <div class="setting-row"><div><strong>Manual sync</strong><span>Push/pull latest updates.</span></div><button class="btn btn-primary btn-sm" data-action="supabase-sync">${icon('sync')}Sync now</button></div>
+      ` : `
+        <form id="supabase-form" class="supabase-form">
+          <div><label class="field-label" for="sb-url">Supabase Project URL</label><input class="text-input" id="sb-url" type="url" placeholder="https://xyz.supabase.co" autocomplete="off" required /></div>
+          <div><label class="field-label" for="sb-key">Supabase Anon Key</label><input class="text-input" id="sb-key" placeholder="eyJhbGciOi..." autocomplete="off" required /></div>
+          <div><label class="field-label" for="sb-email">Mess Email</label><input class="text-input" id="sb-email" type="email" placeholder="mess@hostel.com" autocomplete="username" required /></div>
+          <div><label class="field-label" for="sb-pass">Mess Password</label><input class="text-input" id="sb-pass" type="password" placeholder="••••••••" autocomplete="current-password" required /></div>
+          <div><label class="field-label" for="sb-name">Your name (shown when figures clash)</label><input class="text-input" id="sb-name" maxlength="32" placeholder="Your name" autocomplete="off" /></div>
+          <button class="btn btn-primary btn-sm" type="submit" id="supabase-connect">${icon('link')}Connect &amp; Sync</button>
+        </form>
+      `}`;
   }
 
   /* ---------------- Settings ---------------- */
+  function settingsAlertsHtml() {
+    return storageLoadError ? `<div class="alert bad">${icon('alert')}<div class="grow"><b>Saved data could not be read.</b> The original data has not been overwritten. Download a copy before restoring a valid backup.</div><button class="btn btn-quiet btn-sm" data-action="download-recovery-copy">${icon('download')}Download original data</button></div>` : '';
+  }
+
   function renderSettings() {
     const periods = Object.values(state.periods).filter((p) => Object.keys(p.entries || {}).length).length;
     const backupLine = state.lastBackup ? new Date(state.lastBackup).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : 'Never';
     const cloudConnected = !!(window.HLCloud && window.HLCloud.isConnected());
-    const syncText = cloudConnected && cloudStatus.text ? cloudStatus.text : 'Connected';
+    const alertsHtml = settingsAlertsHtml();
+    const pushCard = pushCardState(cloudConnected);
+    const dangerDescHtml = `Remove every member figure and period from this ${cloudConnected ? 'device. The shared cloud copy is kept.' : 'browser.'} <strong class="danger-note-strong">Download a backup first if you might need it.</strong>`;
     root.innerHTML = `
-      <section class="page-heading"><div><h1>Settings</h1><p>${cloudConnected ? 'Appearance, cloud sync, backups and imports.' : 'Appearance, backups and imports. Your data is stored in this browser.'}</p></div></section>
-      ${storageLoadError ? `<div class="alert bad">${icon('alert')}<div class="grow"><b>Saved data could not be read.</b> The original data has not been overwritten. Download a copy before restoring a valid backup.</div><button class="btn btn-quiet btn-sm" data-action="download-recovery-copy">Download original data</button></div>` : ''}
+      <section class="page-heading"><div><h1>Settings</h1><p id="settings-subtitle">${cloudConnected ? 'Appearance, cloud sync, backups and imports.' : 'Appearance, backups and imports. Your data is stored in this browser.'}</p></div></section>
+      <div id="settings-alerts">${alertsHtml}</div>
       <section class="card appearance"><div class="setting-row setting-row-compact"><div><strong>Theme</strong><span>Follow your device or pick one.</span></div><div class="seg" role="group" aria-label="Theme">${['system', 'light', 'dark'].map((v) => `<button type="button" data-theme-set="${v}" aria-pressed="${hlTheme.get() === v}">${v[0].toUpperCase() + v.slice(1)}</button>`).join('')}</div></div></section>
       <section class="settings-grid">
-        <article class="card settings-card-cloud"><h2>Cloud sync</h2><p>Keeps the same mess data on every hostel mate’s phone. It works offline and syncs when you’re back online.</p>
-          ${cloudConnected ? `
-            <div class="setting-row"><div><strong>Status</strong><span class="val ${cloudStatusValClass(cloudStatus.cls)} js-cloud-status"><span class="js-cloud-status-text">${esc(syncText)}</span> · ${esc(window.HLCloud.getConfig().email)}</span></div><button class="btn btn-quiet btn-sm" data-action="supabase-disconnect">Disconnect</button></div>
-            <div class="setting-row"><div><strong>Manual sync</strong><span>Push/pull latest updates.</span></div><button class="btn btn-primary btn-sm" data-action="supabase-sync">Sync now</button></div>
-          ` : `
-            <form id="supabase-form" class="supabase-form">
-              <div><label class="field-label" for="sb-url">Supabase Project URL</label><input class="text-input" id="sb-url" type="url" placeholder="https://xyz.supabase.co" autocomplete="off" required /></div>
-              <div><label class="field-label" for="sb-key">Supabase Anon Key</label><input class="text-input" id="sb-key" placeholder="eyJhbGciOi..." autocomplete="off" required /></div>
-              <div><label class="field-label" for="sb-email">Mess Email</label><input class="text-input" id="sb-email" type="email" placeholder="mess@hostel.com" autocomplete="username" required /></div>
-              <div><label class="field-label" for="sb-pass">Mess Password</label><input class="text-input" id="sb-pass" type="password" placeholder="••••••••" autocomplete="current-password" required /></div>
-              <div><label class="field-label" for="sb-name">Your name (shown when figures clash)</label><input class="text-input" id="sb-name" maxlength="32" placeholder="Your name" autocomplete="off" /></div>
-              <button class="btn btn-primary btn-sm" type="submit" id="supabase-connect">Connect &amp; Sync</button>
-            </form>
-          `}
+        <article class="card settings-card-cloud" id="settings-cloud-card">${cloudCardInnerHtml(cloudConnected)}</article>
+        <article class="card" id="settings-workspace-card"><h2>This workspace</h2><p>A quick look at what’s saved.</p>
+          <div class="setting-row"><div><strong>Current period</strong></div><div class="val" id="ws-current-period">${periodLabel()}</div></div>
+          <div class="setting-row"><div><strong>Periods with records</strong></div><div class="val" id="ws-periods-count">${periods}</div></div>
+          <div class="setting-row"><div><strong>Days with records</strong></div><div class="val" id="ws-days-count">${countEntries()}</div></div>
+          <div class="setting-row"><div><strong>Last backup</strong></div><div class="val" id="ws-last-backup">${esc(backupLine)}</div></div>
         </article>
-        <article class="card"><h2>This workspace</h2><p>A quick look at what’s saved.</p>
-          <div class="setting-row"><div><strong>Current period</strong></div><div class="val">${periodLabel()}</div></div>
-          <div class="setting-row"><div><strong>Periods with records</strong></div><div class="val">${periods}</div></div>
-          <div class="setting-row"><div><strong>Days with records</strong></div><div class="val">${countEntries()}</div></div>
-          <div class="setting-row"><div><strong>Last backup</strong></div><div class="val">${esc(backupLine)}</div></div>
-          <div class="callout">${cloudConnected ? '<strong>Stored in this browser &amp; Supabase</strong>Syncs across your devices when connected. Download a backup anytime.' : '<strong>Stored in this browser</strong>Connect Cloud sync to share across devices, or download a backup anytime.'}</div>
-        </article>
-        ${pushSectionHtml(cloudConnected)}
-        <article class="card settings-card-full"><h2>Your data</h2><p>${cloudConnected ? 'Your data is also kept in the cloud. A backup file is an extra safety copy.' : 'Download a backup regularly. It’s the only copy outside this browser.'}</p>
+        <article class="card" id="settings-push-card">${pushCard.html}</article>
+        <article class="card settings-card-full"><h2>Your data</h2><p id="settings-data-desc">${cloudConnected ? 'Your data is also kept in the cloud. A backup file is an extra safety copy.' : 'Download a backup regularly. It’s the only copy outside this browser.'}</p>
           <div class="setting-row"><div><strong>Download backup</strong><span>Members and every period in one file (.json).</span></div><button class="btn btn-primary btn-sm" data-action="export-backup">${icon('download')}Download</button></div>
           <div class="setting-row"><div><strong>Restore from backup</strong><span>Replaces what’s in this browser with a backup file.</span></div><button class="btn btn-quiet btn-sm" data-action="import-backup">${icon('upload')}Restore</button></div>
           <div class="setting-row"><div><strong>Import your Excel tracker</strong><span>Choose the .xlsx workbook (its “Daily Log” sheet) or a CSV.</span></div><button class="btn btn-quiet btn-sm" data-action="import-file">${icon('upload')}Import</button></div>
@@ -989,14 +1535,81 @@
           <div class="setting-row"><div><strong>Download Summary PDF</strong><span>Formatted statement with member settlement and chart.</span></div><button class="btn btn-quiet btn-sm" data-action="export-pdf">${icon('download')}Download</button></div>
         </article>
       </section>
-      <section class="card danger-zone"><h2>Start over</h2><p>Remove every member figure and period from this ${cloudConnected ? 'device. The shared cloud copy is kept.' : 'browser.'} <strong class="danger-note-strong">Download a backup first if you might need it.</strong></p>
-        <div class="setting-row"><div><strong>Erase all data</strong><span>Leaves one placeholder member named User and an empty ledger.</span></div><button class="btn btn-danger btn-sm" data-action="reset-all">Erase everything</button></div></section>`;
+      <section class="card danger-zone"><h2>Start over</h2><p id="settings-danger-desc">${dangerDescHtml}</p>
+        <div class="setting-row"><div><strong>Erase all data</strong><span>Leaves one placeholder member named User and an empty ledger.</span></div><button class="btn btn-danger btn-sm" data-action="reset-all">${icon('trash')}Erase everything</button></div></section>`;
+    const alertsEl = $('#settings-alerts');
+    if (alertsEl) alertsEl.dataset.sig = alertsHtml;
+    const cloudCardEl = $('#settings-cloud-card');
+    if (cloudCardEl) cloudCardEl.dataset.cloudMode = cloudConnected ? 'connected' : 'disconnected';
+    const pushCardEl = $('#settings-push-card');
+    if (pushCardEl) pushCardEl.dataset.pushSig = pushCard.sig;
+    const dangerDescEl = $('#settings-danger-desc');
+    if (dangerDescEl) dangerDescEl.dataset.sig = dangerDescHtml;
+    root.dataset.page = 'settings';
+  }
+
+  function syncSettingsInPlace(animate = true) {
+    const periods = Object.values(state.periods).filter((p) => Object.keys(p.entries || {}).length).length;
+    const backupLine = state.lastBackup ? new Date(state.lastBackup).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : 'Never';
+    const cloudConnected = !!(window.HLCloud && window.HLCloud.isConnected());
+
+    setTextChanged($('#settings-subtitle'), cloudConnected ? 'Appearance, cloud sync, backups and imports.' : 'Appearance, backups and imports. Your data is stored in this browser.', animate);
+    const alertsHtml = settingsAlertsHtml();
+    setHtmlChanged($('#settings-alerts'), alertsHtml, 'sig', alertsHtml, animate);
+
+    const cloudCard = $('#settings-cloud-card');
+    const nextCloudMode = cloudConnected ? 'connected' : 'disconnected';
+    if (cloudCard) {
+      if (cloudCard.dataset.cloudMode !== nextCloudMode) {
+        cloudCard.dataset.cloudMode = nextCloudMode;
+        cloudCard.innerHTML = cloudCardInnerHtml(cloudConnected);
+        if (animate) pulseChangedNode(cloudCard);
+      } else if (cloudConnected) {
+        setTextChanged($('#sb-connected-email'), window.HLCloud.getConfig().email || '', animate);
+      }
+    }
+
+    setTextChanged($('#ws-current-period'), periodLabel(), animate);
+    setTextChanged($('#ws-periods-count'), String(periods), animate);
+    setTextChanged($('#ws-days-count'), String(countEntries()), animate);
+    setTextChanged($('#ws-last-backup'), backupLine, animate);
+
+    const pushCardEl = $('#settings-push-card');
+    const nextPush = pushCardState(cloudConnected);
+    if (pushCardEl) {
+      if (pushCardEl.dataset.pushSig !== nextPush.sig) {
+        pushCardEl.dataset.pushSig = nextPush.sig;
+        pushCardEl.innerHTML = nextPush.html;
+        if (animate) pulseChangedNode(pushCardEl);
+      } else if (cloudConnected && pushStatus && pushStatus.supported) {
+        const ps = pushStatus;
+        const toggleActionBtn = pushCardEl.querySelector('[data-action="push-disable"], [data-action="push-enable"]');
+        if (toggleActionBtn) {
+          const isSub = toggleActionBtn.dataset.action === 'push-disable';
+          toggleActionBtn.disabled = pushBusy || (!isSub && ps.permission === 'denied');
+          setTextChanged(toggleActionBtn.querySelector('span') || toggleActionBtn, isSub ? (pushBusy ? 'Working…' : 'Disable') : (pushBusy ? 'Enabling…' : 'Enable notifications'), false);
+        }
+        pushCardEl.querySelectorAll('[data-push-pref]').forEach((sw) => {
+          const key = sw.dataset.pushPref;
+          const nextChecked = String(!!(ps.prefs && ps.prefs[key]));
+          if (sw.getAttribute('aria-checked') !== nextChecked) {
+            sw.setAttribute('aria-checked', nextChecked);
+            if (animate) pulseChangedNode(sw);
+          }
+          sw.disabled = pushBusy;
+        });
+      }
+    }
+
+    setTextChanged($('#settings-data-desc'), cloudConnected ? 'Your data is also kept in the cloud. A backup file is an extra safety copy.' : 'Download a backup regularly. It’s the only copy outside this browser.', animate);
+    const dangerDescHtml = `Remove every member figure and period from this ${cloudConnected ? 'device. The shared cloud copy is kept.' : 'browser.'} <strong class="danger-note-strong">Download a backup first if you might need it.</strong>`;
+    setHtmlChanged($('#settings-danger-desc'), dangerDescHtml, 'sig', dangerDescHtml, animate);
   }
 
   /* ---------------- Page routing ---------------- */
-  function updateChrome() {
+  function updateChrome(animate = false) {
     periodPicker.value = state.currentPeriod;
-    $('#period-range').textContent = `to ${fmtDate(periodEnd(), { day: 'numeric', month: 'short', year: 'numeric' })}`;
+    setTextChanged($('#period-range'), `to ${fmtDate(periodEnd(), { day: 'numeric', month: 'short', year: 'numeric' })}`, animate);
     const isThisMonth = state.currentPeriod === thisMonthKey();
     const periodTodayBtn = $('#period-today');
     if (periodTodayBtn) {
@@ -1043,7 +1656,15 @@
     });
   }
 
-  function renderCurrentPage() {
+  function renderCurrentPage({ force = false, animate = true } = {}) {
+    if (!force && root.dataset.page === activePage) {
+      if (activePage === 'overview') syncOverviewInPlace(animate);
+      else if (activePage === 'log') syncDailyLogInPlace(animate);
+      else if (activePage === 'members') syncMembersInPlace(animate);
+      else syncSettingsInPlace(animate);
+      updateChrome(animate);
+      return;
+    }
     disconnectChartReveal();
     const sc = root.querySelector('.log-scroll');
     const keep = sc ? { t: sc.scrollTop, l: sc.scrollLeft } : null;
@@ -1053,7 +1674,7 @@
     else renderSettings();
     if (keep && activePage === 'log') { const n = root.querySelector('.log-scroll'); if (n) { n.scrollTop = keep.t; n.scrollLeft = keep.l; } }
     if (activePage === 'overview') observeChartReveal();
-    updateChrome();
+    updateChrome(false);
   }
 
   function crossfadeRootRender(onAfterSwap) {
@@ -1064,11 +1685,11 @@
     logFilterSeq++;
     memberFilterSeq++;
     const seq = ++pageNavSeq;
-    updateChrome();
+    updateChrome(false);
     const runSwap = () => {
       if (seq !== pageNavSeq) return;
       root.classList.remove('is-leaving');
-      renderCurrentPage();
+      renderCurrentPage({ force: true, animate: false });
       replayAnim(root, 'enter');
       pageEnterTimer = setTimeout(() => { if (seq === pageNavSeq) root.classList.remove('enter'); }, 520);
       if (onAfterSwap) onAfterSwap();
@@ -1112,9 +1733,8 @@
     state.currentPeriod = key;
     ensurePeriod(key);
     saveState();
-    crossfadeRootRender(() => {
-      if (activePage === 'log') requestAnimationFrame(() => scrollLogToToday(false));
-    });
+    renderCurrentPage();
+    if (activePage === 'log') requestAnimationFrame(() => scrollLogToToday(false));
   }
 
   /* ---------------- Entry dialog (record a whole day) ---------------- */
@@ -1768,7 +2388,15 @@
           confirmationPrompt: 'Type Hostel Ledger to confirm starting over.',
           extraAction: { label: 'Download backup', icon: 'download', fn: exportBackup }
         });
-        if (ok) { if (cloudOn) window.HLCloud.disconnect(); storageLoadError = false; rawSavedData = null; state = initialState(); ensurePeriod(state.currentPeriod); saveState(); activePage = 'overview'; renderCurrentPage(); showToast(cloudOn ? 'All data erased on this device. The shared cloud copy was kept and other phones are unchanged.' : 'All data erased.', { duration: cloudOn ? 6000 : undefined }); }
+        if (ok) {
+          if (cloudOn) window.HLCloud.disconnect();
+          storageLoadError = false; rawSavedData = null; state = initialState(); ensurePeriod(state.currentPeriod); saveState();
+          const prevPage = activePage;
+          activePage = 'overview';
+          if (prevPage !== 'overview') crossfadeRootRender(() => window.scrollTo({ top: 0 }));
+          else renderCurrentPage();
+          showToast(cloudOn ? 'All data erased on this device. The shared cloud copy was kept and other phones are unchanged.' : 'All data erased.', { duration: cloudOn ? 6000 : undefined });
+        }
       }
       else if (a === 'supabase-disconnect') {
         const ok = await askConfirm({ title: 'Disconnect cloud sync?', message: 'This device keeps its local data and stops syncing. Nothing is deleted from the cloud.', confirmLabel: 'Disconnect' });
@@ -1781,7 +2409,13 @@
         }
       }
       else if (a === 'supabase-sync') {
-        await window.HLCloud.syncNow();
+        b.disabled = true;
+        b.innerHTML = `${icon('sync')}Syncing…`;
+        try {
+          await window.HLCloud.syncNow();
+        } finally {
+          if (b.isConnected) { b.disabled = false; b.innerHTML = `${icon('sync')}Sync now`; }
+        }
         renderCurrentPage();
       }
       else if (a === 'push-enable') {
@@ -1807,17 +2441,6 @@
           pushBusy = false; renderCurrentPage();
         }
       }
-      else if (a === 'push-test') {
-        if (!window.HLPush || pushBusy) return;
-        pushBusy = true; renderCurrentPage();
-        try {
-          const res = await window.HLPush.sendTest();
-          showToast(res && res.sent ? 'Test notification sent.' : 'Could not deliver test notification.', { error: !(res && res.sent) });
-        } finally {
-          pushBusy = false; renderCurrentPage();
-        }
-      }
-
     } catch (err) { showToast(err.message || 'Something went wrong.', { error: true }); }
   });
 
@@ -1835,7 +2458,7 @@
         showToast('Please fill in all Supabase fields.', { error: true });
         return;
       }
-      if (btn) { btn.disabled = true; btn.textContent = 'Connecting…'; }
+      if (btn) { btn.disabled = true; btn.innerHTML = `${icon('sync')}Connecting…`; }
       try {
         showToast('Connecting to Supabase...');
         await window.HLCloud.signIn(url, anonKey, email, pass, devName);
@@ -1847,7 +2470,7 @@
       } catch (err) {
         showToast(err.message || 'Failed to connect to Supabase.', { error: true });
       } finally {
-        if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = 'Connect & Sync'; }
+        if (btn && btn.isConnected) { btn.disabled = false; btn.innerHTML = `${icon('link')}Connect &amp; Sync`; }
       }
     }
   });
