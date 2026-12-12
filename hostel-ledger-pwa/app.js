@@ -1440,7 +1440,7 @@
     if (!cloudConnected) {
       return {
         sig: 'disconnected',
-        html: `<h2>Background notifications</h2><p>Get 11:00 PM meal reminders and cloud sync alerts even when the app is closed.</p>
+        html: `<h2>Notifications</h2><p>Get 11:00 PM meal reminders and cloud sync alerts even when the app is closed.</p>
           <div class="callout"><strong>Connect Cloud sync first</strong>Sign in to Supabase in the Cloud sync card to register this device for push notifications.</div>`
       };
     }
@@ -1448,18 +1448,18 @@
       refreshPushStatus(true);
       return {
         sig: 'checking',
-        html: `<h2>Background notifications</h2><p>Get 11:00 PM meal reminders and cloud sync alerts even when the app is closed.</p>
+        html: `<h2>Notifications</h2><p>Get 11:00 PM meal reminders and cloud sync alerts even when the app is closed.</p>
           <div class="setting-row"><div><strong>Status</strong><span>Checking device support…</span></div></div>`
       };
     }
     const ps = pushStatus || { supported: false, iosNeedsInstall: false, permission: 'default', subscribed: false, timezone: 'UTC', prefs: { notifyMealReminder: true, notifySyncUpdates: true } };
     if (!ps.supported) {
       const msg = ps.iosNeedsInstall
-        ? '<strong>Add to Home Screen on iPhone / iPad</strong>Tap Share → Add to Home Screen, then open the installed app to turn on background notifications.'
+        ? '<strong>Add to Home Screen on iPhone / iPad</strong>Tap Share → Add to Home Screen, then open the installed app to turn on notifications.'
         : '<strong>Not supported in this browser</strong>Open Hostel Ledger in a modern browser that supports Web Push notifications.';
       return {
         sig: `unsupported:${ps.iosNeedsInstall ? 'ios' : 'web'}`,
-        html: `<h2>Background notifications</h2><p>Get 11:00 PM meal reminders and cloud sync alerts even when the app is closed.</p>
+        html: `<h2>Notifications</h2><p>Get 11:00 PM meal reminders and cloud sync alerts even when the app is closed.</p>
           <div class="callout">${msg}</div>`
       };
     }
@@ -1478,7 +1478,7 @@
     ` : blocked ? `<div class="callout"><strong>Permission blocked</strong>Allow notifications for this site in your browser or OS settings, then reload.</div>` : '';
     return {
       sig: `ready:${ps.subscribed ? '1' : '0'}:${blocked ? '1' : '0'}:${ps.timezone}`,
-      html: `<h2>Background notifications</h2><p>Get 11:00 PM meal reminders and cloud sync alerts even when the app is closed.</p>
+      html: `<h2>Notifications</h2><p>Get 11:00 PM meal reminders and cloud sync alerts even when the app is closed.</p>
         <div class="setting-row"><div><strong>Status</strong>${statusLabel}</div>${toggleBtn}</div>
         ${prefsHtml}`
     };
@@ -1518,7 +1518,7 @@
       <section class="page-heading"><div><h1>Settings</h1><p id="settings-subtitle">${cloudConnected ? 'Appearance, cloud sync, backups and imports.' : 'Appearance, backups and imports. Your data is stored in this browser.'}</p></div></section>
       <div id="settings-alerts">${alertsHtml}</div>
       <section class="card appearance"><div class="setting-row setting-row-compact"><div><strong>Theme</strong><span>Follow your device or pick one.</span></div><div class="seg" role="group" aria-label="Theme">${['system', 'light', 'dark'].map((v) => `<button type="button" data-theme-set="${v}" aria-pressed="${hlTheme.get() === v}">${v[0].toUpperCase() + v.slice(1)}</button>`).join('')}</div></div></section>
-      <section class="settings-grid">
+      <section class="settings-grid${cloudConnected ? ' is-cloud-connected' : ''}" id="settings-grid">
         <article class="card settings-card-cloud" id="settings-cloud-card">${cloudCardInnerHtml(cloudConnected)}</article>
         <article class="card" id="settings-workspace-card"><h2>This workspace</h2><p>A quick look at what’s saved.</p>
           <div class="setting-row"><div><strong>Current period</strong></div><div class="val" id="ws-current-period">${periodLabel()}</div></div>
@@ -1557,6 +1557,8 @@
     const alertsHtml = settingsAlertsHtml();
     setHtmlChanged($('#settings-alerts'), alertsHtml, 'sig', alertsHtml, animate);
 
+    const settingsGrid = $('#settings-grid');
+    if (settingsGrid) settingsGrid.classList.toggle('is-cloud-connected', cloudConnected);
     const cloudCard = $('#settings-cloud-card');
     const nextCloudMode = cloudConnected ? 'connected' : 'disconnected';
     if (cloudCard) {
@@ -2423,7 +2425,7 @@
         pushBusy = true; renderCurrentPage();
         try {
           pushStatus = await window.HLPush.enable();
-          showToast('Background notifications enabled.');
+          showToast('Notifications enabled.');
         } catch (err) {
           await refreshPushStatus(false).catch(() => {});
           throw err;
@@ -2436,7 +2438,7 @@
         pushBusy = true; renderCurrentPage();
         try {
           pushStatus = await window.HLPush.disable();
-          showToast('Background notifications disabled.');
+          showToast('Notifications disabled.');
         } finally {
           pushBusy = false; renderCurrentPage();
         }

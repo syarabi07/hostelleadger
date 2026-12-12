@@ -105,6 +105,7 @@ h1,h2{text-wrap:balance}
 /* Buttons */
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px;padding:0 15px;border:1px solid transparent;border-radius:var(--radius);font-size:13.5px;font-weight:600;letter-spacing:-.01em;white-space:nowrap;transition:background-color .22s var(--ease),color .22s var(--ease),border-color .22s var(--ease),box-shadow .22s var(--ease),transform .16s var(--ease)}
 .btn .ic{width:16px;height:16px;stroke-width:2}
+.btn span{color:inherit;font-size:inherit}
 .btn:active{transform:scale(.99)}
 .btn-primary{color:var(--on-accent);background:var(--accent)}
 .btn-primary:hover{color:var(--on-accent);background:var(--accent-dark)}
@@ -394,6 +395,8 @@ html[data-theme=dark] .avatar.t3{color:#c9a6f2;background:#261a36}
 .settings-grid{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(280px,.9fr);gap:16px;margin-bottom:16px}
 .settings-grid>*{min-width:0}
 .settings-card-cloud{grid-column:1;grid-row:span 2}
+.settings-grid.is-cloud-connected{grid-template-columns:repeat(2,minmax(0,1fr))}
+.settings-grid.is-cloud-connected .settings-card-cloud{grid-column:1 / -1;grid-row:auto}
 .settings-card-full{grid-column:1 / -1}
 .card{padding:24px}
 .card h2{font-size:17px}
@@ -402,7 +405,8 @@ html[data-theme=dark] .avatar.t3{color:#c9a6f2;background:#261a36}
 .setting-row>div:first-child{flex:1 1 0;min-width:0}
 .setting-row-compact{border:0;padding:0}
 .setting-row strong{display:block;font-size:14.5px}
-.setting-row span{color:var(--muted);font-size:13.5px;overflow-wrap:anywhere}
+.setting-row>div:first-child>span:not(.val){color:var(--muted);font-size:13.5px;overflow-wrap:anywhere}
+.setting-row .val{font-size:13.5px;font-weight:600;overflow-wrap:anywhere}
 .setting-row>.val{font-weight:700;white-space:nowrap}
 .setting-row>.btn,.setting-row>.select{flex:none;min-width:160px;width:auto}
 .setting-row.setting-row-switch{flex-wrap:nowrap;align-items:center;gap:12px}
@@ -535,8 +539,8 @@ html[data-theme=dark] .toast.error{color:#fff;background:#b91c34}
 @media(max-width:1180px){
   .kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .member-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .two-col,.settings-grid{grid-template-columns:1fr}
-  .settings-card-cloud,.settings-card-full{grid-column:auto;grid-row:auto}
+  .two-col,.settings-grid,.settings-grid.is-cloud-connected{grid-template-columns:1fr}
+  .settings-card-cloud,.settings-grid.is-cloud-connected .settings-card-cloud,.settings-card-full{grid-column:auto;grid-row:auto}
   .two-col .panel+.panel{margin-top:16px}
 }
 @media(max-width:900px){
