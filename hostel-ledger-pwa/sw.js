@@ -1,6 +1,6 @@
 /* Hostel Ledger service worker.
    Bump VERSION whenever you change any file so installed copies update. */
-const VERSION = 'v81';
+const VERSION = 'v84';
 const CACHE = 'hostel-ledger-' + VERSION;
 const SHELL = ['./', 'index.html', 'styles.css', 'theme.js', 'cloud.js', 'push.js', 'app.js', 'xlsx-io.js', 'pdf-export.js', 'pwa.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png'];
 const NAV_TIMEOUT = 3500; /* on a slow or flaky connection, open the saved copy instead of waiting */
@@ -82,12 +82,43 @@ self.addEventListener('fetch', (e) => {
   })());
 });
 
+function openNotifDb() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') { resolve(null); return; }
+    const req = indexedDB.open('hostel-ledger-notifs', 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains('items')) {
+        db.createObjectStore('items', { keyPath: 'id' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function savePushHistoryItem(item) {
+  try {
+    const db = await openNotifDb();
+    if (!db) return;
+    await new Promise((resolve) => {
+      const tx = db.transaction('items', 'readwrite');
+      tx.objectStore('items').put(item);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+    db.close();
+  } catch (err) {
+    /* ignore indexeddb errors in background sw */
+  }
+}
+
 self.addEventListener('push', (e) => {
   let payload = {
     title: 'Hostel Ledger',
     body: 'You have a new hostel ledger notification.',
     tag: 'hl-general',
-    url: './'
+    url: './?page=history'
   };
   if (e.data) {
     try {
@@ -100,16 +131,34 @@ self.addEventListener('push', (e) => {
       if (txt) payload.body = txt;
     }
   }
-  e.waitUntil(
-    self.registration.showNotification(String(payload.title || 'Hostel Ledger'), {
+  const ts = Number(payload.timestamp) || Date.now();
+  const historyItem = {
+    id: `push:${payload.tag || 'general'}:${ts}:${Math.random().toString(36).slice(2, 6)}`,
+    ts,
+    actor: String(payload.actor || 'Notification'),
+    category: String(payload.category || (String(payload.tag || '').startsWith('hl-meal') ? 'reminder' : 'sync')),
+    title: String(payload.title || 'Hostel Ledger'),
+    details: Array.isArray(payload.details) && payload.details.length
+      ? payload.details.map(String)
+      : (payload.body ? [String(payload.body)] : []),
+    date: payload.date ? String(payload.date) : null,
+    source: 'push'
+  };
+  e.waitUntil((async () => {
+    await savePushHistoryItem(historyItem);
+    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    clients.forEach((client) => {
+      try { client.postMessage({ type: 'HL_PUSH_RECEIVED', item: historyItem }); } catch (err) { /* ignore */ }
+    });
+    await self.registration.showNotification(String(payload.title || 'Hostel Ledger'), {
       body: String(payload.body || ''),
       icon: 'icons/icon-192.png',
       badge: 'icons/icon-192.png',
       tag: String(payload.tag || 'hl-general'),
       renotify: true,
-      data: { url: String(payload.url || './') }
-    })
-  );
+      data: { url: String(payload.url || './?page=history') }
+    });
+  })());
 });
 
 self.addEventListener('notificationclick', (e) => {

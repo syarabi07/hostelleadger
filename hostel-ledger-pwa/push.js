@@ -229,18 +229,24 @@
     });
   }
 
-  async function notifySync(summary) {
+  async function notifySync(summary, meta) {
     if (!window.HLCloud || !window.HLCloud.isConnected()) return;
     try {
       const sub = cachedSub || await getActiveSubscription();
       const cfg = window.HLCloud.getConfig();
+      const actor = (cfg && cfg.deviceName) || 'Hostel mate';
+      const info = meta && typeof meta === 'object' ? meta : {};
       await window.HLCloud.callFunction('push-notifications', {
         method: 'POST',
         body: JSON.stringify({
           action: 'notify-sync',
           senderEndpoint: sub ? sub.endpoint : '',
-          deviceName: (cfg && cfg.deviceName) || 'Hostel mate',
-          summary: summary || 'Updated meals or ledger entries.'
+          deviceName: actor,
+          actor,
+          summary: summary || 'Updated meals or ledger entries.',
+          details: Array.isArray(info.details) ? info.details.slice(0, 6) : [],
+          date: info.date || '',
+          category: info.category || 'sync'
         })
       });
     } catch (e) {

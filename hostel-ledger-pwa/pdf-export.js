@@ -525,7 +525,7 @@
     return out;
   }
 
-  async function exportPdf(ctx) {
+  async function generatePdf(ctx) {
     const s = ctx.calc();
     const state = ctx.getState();
     const members = state.members;
@@ -593,7 +593,6 @@
 
       const lastIdx = chunks.length - 1;
       const needsChartPage = chunks[lastIdx].length > 9;
-      const totalPages = chunks.length + (needsChartPage ? 1 : 0);
 
       chunks.forEach((slice, idx) => {
         const { canvas, c } = createPageCanvas();
@@ -619,10 +618,15 @@
     }
 
     const images = await Promise.all(pageCanvases.map(canvasToPdfImage));
-    const pdfBytes = buildPdfBytes(images);
-    ctx.download(`hostel-ledger-${state.currentPeriod}.pdf`, pdfBytes, 'application/pdf');
+    const bytes = buildPdfBytes(images);
+    return { filename: `hostel-ledger-${state.currentPeriod}.pdf`, bytes, mime: 'application/pdf' };
+  }
+
+  async function exportPdf(ctx) {
+    const file = await generatePdf(ctx);
+    ctx.download(file.filename, file.bytes, file.mime);
     ctx.showToast('Summary PDF downloaded.');
   }
 
-  window.hlPdfExport = { exportPdf };
+  window.hlPdfExport = { exportPdf, generatePdf };
 })();

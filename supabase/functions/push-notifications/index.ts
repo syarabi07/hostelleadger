@@ -160,7 +160,17 @@ interface PushSubRow {
 async function sendToSubscriptions(
   appServer: webpush.ApplicationServer,
   subs: PushSubRow[],
-  payload: { title: string; body: string; tag: string; url: string },
+  payload: {
+    title: string;
+    body: string;
+    tag: string;
+    url: string;
+    actor?: string;
+    category?: string;
+    date?: string;
+    details?: string[];
+    timestamp?: number;
+  },
 ) {
   let sent = 0;
   const goneEndpoints: string[] = [];
@@ -284,11 +294,23 @@ Deno.serve(async (req: Request) => {
 
       const senderEndpoint = typeof body.senderEndpoint === "string" ? body.senderEndpoint.trim() : "";
       const deviceName = typeof body.deviceName === "string" && body.deviceName.trim()
-        ? body.deviceName.trim().slice(0, 32)
-        : "A hostel mate";
+        ? body.deviceName.trim().slice(0, 48)
+        : (typeof body.actor === "string" && body.actor.trim() ? body.actor.trim().slice(0, 48) : "A hostel mate");
       const summary = typeof body.summary === "string" && body.summary.trim()
-        ? body.summary.trim().slice(0, 140)
+        ? body.summary.trim().slice(0, 400)
         : "Updated meals or ledger entries.";
+      const details = Array.isArray(body.details)
+        ? body.details
+            .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+            .map((x) => x.trim().slice(0, 180))
+            .slice(0, 6)
+        : [];
+      const entryDate = typeof body.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.date.trim())
+        ? body.date.trim()
+        : undefined;
+      const category = typeof body.category === "string" && body.category.trim()
+        ? body.category.trim().slice(0, 24)
+        : "sync";
 
       let query = admin
         .from("push_subscriptions")
@@ -307,11 +329,17 @@ Deno.serve(async (req: Request) => {
       }
 
       const { appServer } = await getPushContext();
+      const now = Date.now();
       const result = await sendToSubscriptions(appServer, subs, {
-        title: `Hostel Ledger · ${deviceName}`,
+        title: `${deviceName} · Hostel Ledger`,
         body: summary,
-        tag: "hl-sync",
-        url: "./?page=log",
+        tag: `hl-sync-${now}`,
+        url: "./?page=history",
+        actor: deviceName,
+        category,
+        date: entryDate,
+        details,
+        timestamp: now,
       });
       return jsonResponse(req, { ok: true, sent: result.sent, pruned: result.pruned });
     }
@@ -367,6 +395,11 @@ Deno.serve(async (req: Request) => {
           body: "Today's meals have not been added yet. Tap to record today's entry.",
           tag: `hl-meal-${date}`,
           url: "./?add=1",
+          actor: "System",
+          category: "reminder",
+          date,
+          details: [`No meal counts recorded yet for ${date}`],
+          timestamp: Date.now(),
         });
         totalSent += result.sent;
         totalPruned += result.pruned;

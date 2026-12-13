@@ -10,6 +10,8 @@
        cash in hand     = all deposits (incl. Extra) - kitchen expense - cash taken out
      ========================================================= */
   const STORAGE_KEY = 'hostelLedgerState_v1';
+  const HISTORY_KEY = 'hostelLedgerHistory_v1';
+  const MAX_HISTORY_ITEMS = 400;
   const PLACEHOLDER_ID = 'member_user';
   const PLACEHOLDER_NAME = 'User';
   const BACKUP_REMINDER_DAYS = 7;
@@ -25,11 +27,13 @@
     overview: '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
     log: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>',
     members: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.2-5.5 6.5-5.5s5.9 1.9 6.5 5.5"/><path d="M16 4.8a3.4 3.4 0 0 1 0 6.4M18 14.8c1.9.7 3.2 2.4 3.5 5.2"/>',
+    history: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',
     settings: '<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
     download: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>',
     upload: '<path d="M12 16V5M7 9l5-5 5 5M5 20h14"/>',
     copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/>',
+    share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.59 13.51l6.83 3.98M15.41 6.51l-6.82 3.98"/>',
     print: '<path d="M7 9V4h10v5M7 17H5a1 1 0 0 1-1-1v-5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v5a1 1 0 0 1-1 1h-2"/><rect x="7" y="14" width="10" height="6"/>',
     chevL: '<path d="M15 5l-7 7 7 7"/>',
     chevR: '<path d="M9 5l7 7-7 7"/>',
@@ -73,9 +77,11 @@
   let activePage = 'overview';
   let logFilter = 'all';
   let memberFilter = 'all';
+  let historyFilter = 'all';
   let activeChartDate = null;
   let editingMemberId = null;
   let entryDate = null;
+  let gridEditBaselines = Object.create(null);
   let storageOK = true;
   let storageLoadError = false;
   let rawSavedData = null;
@@ -86,6 +92,10 @@
   let pageNavSeq = 0;
   let logFilterSeq = 0;
   let logLeaveTimer = 0;
+  let memberFilterSeq = 0;
+  let memberLeaveTimer = 0;
+  let historyFilterSeq = 0;
+  let historyLeaveTimer = 0;
   let chartObserver = null;
   let chartRevealRaf = 0;
   let undoFn = null;
@@ -221,6 +231,189 @@
   ensurePeriod(state.currentPeriod);
 
 
+  function loadHistory() {
+    try {
+      const raw = localStorage.getItem(HISTORY_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+      return [];
+    }
+  }
+  let historyLog = loadHistory();
+
+  function saveHistory() {
+    try {
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(historyLog));
+    } catch (e) {
+      /* ignore quota error */
+    }
+  }
+
+  function clearHistory() {
+    historyLog = [];
+    saveHistory();
+    if (typeof indexedDB !== 'undefined') {
+      try {
+        const req = indexedDB.open('hostel-ledger-notifs', 1);
+        req.onsuccess = () => {
+          const db = req.result;
+          if (db.objectStoreNames.contains('items')) {
+            const tx = db.transaction('items', 'readwrite');
+            tx.objectStore('items').clear();
+            tx.oncomplete = () => db.close();
+            tx.onerror = () => db.close();
+          } else {
+            db.close();
+          }
+        };
+      } catch (e) { /* ignore */ }
+    }
+  }
+
+  function localActorName() {
+    const cfg = window.HLCloud && window.HLCloud.getConfig ? window.HLCloud.getConfig() : null;
+    const name = cfg && cfg.deviceName ? String(cfg.deviceName).trim() : '';
+    return name || 'You';
+  }
+
+  function normalizeHistoryItem(item) {
+    if (!item || typeof item !== 'object') return null;
+    const ts = Number(item.ts) || Date.now();
+    const details = Array.isArray(item.details) ? item.details.map((x) => String(x || '').trim()).filter(Boolean) : [];
+    const title = String(item.title || '').trim();
+    if (!title && !details.length) return null;
+    return {
+      id: String(item.id || `h_${ts}_${Math.random().toString(36).slice(2, 7)}`),
+      ts,
+      actor: String(item.actor || localActorName()).trim().slice(0, 48) || 'You',
+      category: String(item.category || 'entry'),
+      title: title || 'Updated ledger',
+      details,
+      date: item.date && /^\d{4}-\d{2}-\d{2}$/.test(String(item.date)) ? String(item.date) : null,
+      source: String(item.source || 'local')
+    };
+  }
+
+  function recordHistoryBatch(items) {
+    if (!Array.isArray(items) || !items.length) return false;
+    let addedAny = false;
+    const existingIds = new Set(historyLog.map((x) => x.id));
+    for (const raw of items) {
+      const item = normalizeHistoryItem(raw);
+      if (!item || existingIds.has(item.id)) continue;
+      const dupWindow = historyLog.some((x) =>
+        Math.abs(x.ts - item.ts) < 15000 &&
+        x.actor === item.actor &&
+        x.title === item.title &&
+        JSON.stringify(x.details) === JSON.stringify(item.details)
+      );
+      if (dupWindow) continue;
+      historyLog.unshift(item);
+      existingIds.add(item.id);
+      addedAny = true;
+    }
+    if (!addedAny) return false;
+    historyLog.sort((a, b) => b.ts - a.ts);
+    if (historyLog.length > MAX_HISTORY_ITEMS) historyLog.length = MAX_HISTORY_ITEMS;
+    saveHistory();
+    if (activePage === 'history') renderCurrentPage();
+    return true;
+  }
+
+  function recordHistoryItem(item) {
+    return recordHistoryBatch([item]);
+  }
+
+  function snapshotEntry(e) {
+    return JSON.parse(JSON.stringify({
+      meals: (e && e.meals) || {},
+      deposits: (e && e.deposits) || {},
+      extra: nonNegative(e && e.extra),
+      expense: nonNegative(e && e.expense),
+      withdrawals: Array.isArray(e && e.withdrawals) ? e.withdrawals.map((w) => ({ id: w.id, amount: nonNegative(w.amount), takenBy: w.takenBy || '' })) : []
+    }));
+  }
+
+  function describeLocalDayDiff(date, oldE, newE) {
+    const memberName = (id) => {
+      const m = state.members.find((x) => x.id === id);
+      return m ? m.name : 'Member';
+    };
+    const fmtVal = (n) => String(round3(Number(n) || 0));
+    const fmtTk = (n) => `৳${fmtVal(n)}`;
+    const oldMeals = (oldE && oldE.meals) || {};
+    const newMeals = (newE && newE.meals) || {};
+    const oldDeps = (oldE && oldE.deposits) || {};
+    const newDeps = (newE && newE.deposits) || {};
+    const changes = [];
+
+    const mealIds = new Set([...Object.keys(oldMeals), ...Object.keys(newMeals)]);
+    const mealParts = [];
+    mealIds.forEach((id) => {
+      const a = round3(oldMeals[id] || 0);
+      const b = round3(newMeals[id] || 0);
+      if (a === b) return;
+      mealParts.push(a > 0 ? `${memberName(id)} ${fmtVal(a)}→${fmtVal(b)}` : `${memberName(id)} ${fmtVal(b)}`);
+    });
+    if (mealParts.length) changes.push(`Meals: ${mealParts.join(', ')}`);
+
+    const depIds = new Set([...Object.keys(oldDeps), ...Object.keys(newDeps)]);
+    const depParts = [];
+    depIds.forEach((id) => {
+      const a = round3(oldDeps[id] || 0);
+      const b = round3(newDeps[id] || 0);
+      if (a === b) return;
+      depParts.push(a > 0 ? `${memberName(id)} ${fmtTk(a)}→${fmtTk(b)}` : `${memberName(id)} ${fmtTk(b)}`);
+    });
+    if (depParts.length) changes.push(`Deposits: ${depParts.join(', ')}`);
+
+    const oldExtra = round3((oldE && oldE.extra) || 0);
+    const newExtra = round3((newE && newE.extra) || 0);
+    if (oldExtra !== newExtra) changes.push(oldExtra > 0 ? `Extra pool: ${fmtTk(oldExtra)}→${fmtTk(newExtra)}` : `Extra pool: ${fmtTk(newExtra)}`);
+
+    const oldExp = round3((oldE && oldE.expense) || 0);
+    const newExp = round3((newE && newE.expense) || 0);
+    if (oldExp !== newExp) changes.push(oldExp > 0 ? `Expense: ${fmtTk(oldExp)}→${fmtTk(newExp)}` : `Expense: ${fmtTk(newExp)}`);
+
+    const summarizeWd = (list) => (list || []).map((w) => `${fmtTk(w.amount)} (${w.takenBy ? memberName(w.takenBy) : 'Shared'})`).join(', ');
+    const oldWd = (oldE && Array.isArray(oldE.withdrawals)) ? oldE.withdrawals : [];
+    const newWd = (newE && Array.isArray(newE.withdrawals)) ? newE.withdrawals : [];
+    const oldWdSig = JSON.stringify(oldWd.map((w) => [round3(w.amount), w.takenBy || '']));
+    const newWdSig = JSON.stringify(newWd.map((w) => [round3(w.amount), w.takenBy || '']));
+    if (oldWdSig !== newWdSig) {
+      if (!newWd.length) changes.push(`Cleared withdrawals (was ${summarizeWd(oldWd)})`);
+      else if (!oldWd.length) changes.push(`Withdrawals: ${summarizeWd(newWd)}`);
+      else changes.push(`Withdrawals: ${summarizeWd(oldWd)} → ${summarizeWd(newWd)}`);
+    }
+    return changes;
+  }
+
+  function flushGridBaseline(date) {
+    if (!date || !gridEditBaselines[date]) return;
+    const before = gridEditBaselines[date];
+    delete gridEditBaselines[date];
+    const after = snapshotEntry(getEntry(date));
+    const details = describeLocalDayDiff(date, before, after);
+    if (!details.length) return;
+    const hadAny = entryHasActivity(before);
+    const hasAny = entryHasActivity(after);
+    const label = dayLabel(date);
+    const title = !hasAny ? `Cleared ${label}` : hadAny ? `Updated ${label}` : `Added ${label}`;
+    recordHistoryItem({
+      actor: localActorName(),
+      category: 'entry',
+      title,
+      details,
+      date,
+      source: 'local'
+    });
+  }
+
+  function flushAllGridBaselines() {
+    Object.keys(gridEditBaselines).forEach(flushGridBaseline);
+  }
+
   let pushStatus = null;
   let pushBusy = false;
   async function refreshPushStatus(rerenderIfSettings = false) {
@@ -250,6 +443,7 @@
       updateSaveChip();
     },
     onSyncedToast: (msg) => showToast(msg, { duration: 6000 }),
+    onHistory: (items) => recordHistoryBatch(items),
     resolveFirstConnect: async ({ days }) => {
       if (confirmDialog.open || entryDialog.open || memberDialog.open) return null;
       const sample = days.slice(0, 4).map((d) => `${fmtDate(d.date)}: ` + d.items.map((i) => `${i.label} you ${i.mine}, cloud ${i.theirs}`).join(', ')).join(' · ');
@@ -515,7 +709,7 @@
     setTimeout(finish, 230);
   }
 
-  function askConfirm({ title, message, confirmLabel = 'Confirm', confirmIcon = '', iconOnlyConfirm = false, danger = false, confirmationText = '', confirmationPrompt = 'Type the requested text to confirm.', extraAction = null, altLabel = '' }) {
+  function askConfirm({ title, message, confirmLabel = 'Confirm', confirmIcon = '', iconOnlyConfirm = false, danger = false, confirmationText = '', confirmationPrompt = 'Type the requested text to confirm.', confirmationPromptHtml = '', extraAction = null, altLabel = '' }) {
     return new Promise((resolve) => {
       $('#confirm-title').textContent = title;
       $('#confirm-text').textContent = message;
@@ -561,7 +755,8 @@
 
       typeWrap.hidden = !requiredText;
       typeInput.value = '';
-      $('#confirm-type-label').textContent = confirmationPrompt;
+      if (confirmationPromptHtml) $('#confirm-type-label').innerHTML = confirmationPromptHtml;
+      else $('#confirm-type-label').textContent = confirmationPrompt;
       ok.disabled = !!requiredText;
       typeInput.oninput = () => { ok.disabled = !matches(); };
       typeInput.onkeydown = (event) => {
@@ -692,32 +887,18 @@
     return `${s.owingCount ? `<span class="status-segment"><b class="neg">${s.owingCount} owe ${money(s.owingTotal, true)}</b></span>` : '<span class="status-segment"><b>All member balances are settled</b></span>'}${s.creditCount ? `<span class="status-segment"><b class="pos">${s.creditCount} in credit by ${money(s.creditTotal, true)}</b></span>` : ''}<span class="status-segment">${s.settledCount} settled</span>`;
   }
 
-  function overviewActivityHtml(s) {
-    const recent = s.daily.filter((d) => d.hasActivity).slice(-5).reverse();
-    return recent.length ? recent.map((d) => {
-      const parts = [];
-      if (d.deposits > 0) parts.push(`${money(d.deposits)} in`);
-      if (d.expense > 0) parts.push(`${money(d.expense)} spent`);
-      if (d.cashTaken > 0) parts.push(`${money(d.cashTaken)} withdrawn`);
-      const detail = parts.length ? parts.join(' · ') : 'Meals recorded';
-      return `<button class="act-row" data-action="edit-day" data-date="${d.date}"><div class="act-date"><b>${Number(d.date.slice(8))}</b><small>${fmtDate(d.date, { month: 'short' })}</small></div><div class="act-main"><strong>${num(d.meals)} meals</strong><span>${detail}</span></div><div class="act-bal ${balClass(d.balance)}">${money(d.balance)}</div></button>`;
-    }).join('')
-      : `<div class="empty"><strong>No activity yet</strong>Record meals, gross deposits, kitchen expenses or withdrawals to see them here.</div>`;
-  }
-
   function renderOverview() {
     const s = calc();
     const entriesHere = Object.keys(ensurePeriod(state.currentPeriod).entries).length;
     const alertsHtml = overviewAlertsHtml(s);
     const starterHtml = overviewStarterHtml(entriesHere);
-    const activityHtml = overviewActivityHtml(s);
     const footSummaryHtml = overviewFootSummaryHtml(s);
     const totalNetPaid = round3(s.totalDeposits - s.totalCashTaken);
     const totalNet = s.totalDeposits - s.totalCost - s.totalCashTaken;
 
     root.innerHTML = `
       <section class="page-heading"><div><h1>Overview</h1><p><span id="ov-period-label">${periodLabel()}</span>. Who owes what, where the money went, and what’s left in hand.</p></div>
-        <div class="heading-actions"><button class="btn btn-quiet" data-action="copy-summary">${icon('copy')}Copy summary</button><button class="btn btn-quiet" data-action="export-pdf">${icon('download')}Download PDF</button></div></section>
+        <div class="heading-actions"><button class="btn btn-quiet" data-action="copy-summary" title="Click to copy · Hold or right-click to share">${icon('copy')}Copy summary</button><button class="btn btn-quiet" data-action="export-pdf" title="Click to download · Hold or right-click to share">${icon('download')}Download PDF</button></div></section>
       <div id="ov-alerts">${alertsHtml}</div>
       <section class="summary-strip balance-summary card balance-${s.balanceInHand < 0 ? 'negative' : s.balanceInHand > 0 ? 'positive' : 'zero'}" id="ov-balance-card" aria-label="Balance in hand">
         <div class="summary-strip-copy"><strong>Balance in hand</strong><span>${responsiveLabel('Gross deposits', 'Deposits')} − expense − withdrawals</span><span class="balance-warning" id="ov-balance-warn"${s.balanceInHand < 0 ? '' : ' hidden'}>${icon('alert')}Cash in hand is below zero</span></div>
@@ -739,18 +920,13 @@
         </table></div>
         <div class="panel-foot"><span class="panel-foot-summary" id="ov-stmt-foot-summary">${footSummaryHtml}</span></div>
       </section>
-      <section class="two-col">
-        <article class="panel"><div class="panel-head cash-flow-head"><div><h2>Cash flow</h2><p>${responsiveLabel('Gross deposits', 'Deposits')}, kitchen expense and withdrawals</p></div><div class="legend"><span><i></i>${responsiveLabel('Gross deposits', 'Deposits')}</span><span><i class="exp"></i>Expense</span><span><i class="taken"></i>Withdrawals</span></div></div>${chartHtml(s)}</article>
-        <article class="panel"><div class="panel-head"><div><h2>Recent activity</h2><p>Tap a day to edit it</p></div><button class="link-btn" data-action="go-log">Open log</button></div><div class="activity" id="ov-activity">${activityHtml}</div></article>
-      </section>`;
+      <section class="panel"><div class="panel-head cash-flow-head"><div><h2>Cash flow</h2><p>${responsiveLabel('Gross deposits', 'Deposits')}, kitchen expense and withdrawals</p></div><div class="legend"><span><i></i>${responsiveLabel('Gross deposits', 'Deposits')}</span><span><i class="exp"></i>Expense</span><span><i class="taken"></i>Withdrawals</span></div></div>${chartHtml(s)}</section>`;
     const alertsEl = $('#ov-alerts');
     if (alertsEl) alertsEl.dataset.sig = alertsHtml;
     const starterEl = $('#ov-starter');
     if (starterEl) starterEl.dataset.sig = entriesHere === 0 ? 'shown' : 'hidden';
     const footSumEl = $('#ov-stmt-foot-summary');
     if (footSumEl) footSumEl.dataset.sig = footSummaryHtml;
-    const actEl = $('#ov-activity');
-    if (actEl) actEl.dataset.sig = activityHtml;
     root.dataset.page = 'overview';
   }
 
@@ -946,8 +1122,6 @@
       }
     }
 
-    const activityHtml = overviewActivityHtml(s);
-    setHtmlChanged($('#ov-activity'), activityHtml, 'sig', activityHtml, animate);
   }
 
   /* ---------------- Daily log ---------------- */
@@ -1412,15 +1586,44 @@
 
   function applyMemberFilter(nextFilter) {
     const normalized = nextFilter || 'all';
-    if (memberFilter === normalized && $('#member-results')) return;
+    const resultsEl = $('#member-results');
+    if (memberFilter === normalized && resultsEl && !resultsEl.classList.contains('is-leaving')) return;
     memberFilter = normalized;
+    memberFilterSeq += 1;
+    clearTimeout(memberLeaveTimer);
+    memberLeaveTimer = 0;
     root.querySelectorAll('.member-filter-tile[data-member-filter]').forEach((tile) => {
       const active = tile.dataset.memberFilter === memberFilter;
       tile.classList.toggle('is-active', active);
       tile.setAttribute('aria-pressed', String(active));
     });
-    if (!$('#member-results') || !$('#member-filter-meta')) { renderCurrentPage(); return; }
-    syncMembersInPlace(true);
+    if (!resultsEl || !$('#member-filter-meta')) { renderCurrentPage(); return; }
+    if (prefersReducedMotion()) {
+      resultsEl.classList.remove('is-leaving', 'is-animating');
+      syncMembersInPlace(false);
+      return;
+    }
+    const s = calc();
+    const { filteredCount } = membersResultsData(s);
+    setTextChanged($('#member-filter-count'), String(filteredCount), true);
+    setTextChanged($('#member-filter-total'), String(state.members.length), true);
+    const resetLink = $('#member-reset-link');
+    if (resetLink) {
+      const showReset = memberFilter !== 'all';
+      resetLink.classList.toggle('is-visible', showReset);
+      if (showReset) { resetLink.removeAttribute('tabindex'); resetLink.removeAttribute('aria-hidden'); }
+      else { resetLink.setAttribute('tabindex', '-1'); resetLink.setAttribute('aria-hidden', 'true'); }
+    }
+    const seq = memberFilterSeq;
+    resultsEl.classList.remove('is-animating');
+    resultsEl.classList.add('is-leaving');
+    memberLeaveTimer = setTimeout(() => {
+      if (seq !== memberFilterSeq || activePage !== 'members') return;
+      memberLeaveTimer = 0;
+      resultsEl.classList.remove('is-leaving');
+      syncMembersInPlace(false);
+      replayAnim(resultsEl, 'is-animating');
+    }, 145);
   }
 
   function renderMembers() {
@@ -1596,12 +1799,12 @@
           <div class="setting-row"><div><strong>Last backup</strong></div><div class="val" id="ws-last-backup">${esc(backupLine)}</div></div>
         </article>
         <article class="card" id="settings-push-card">${pushCard.html}</article>
-        <article class="card settings-card-full"><h2>Your data</h2><p id="settings-data-desc">${cloudConnected ? 'Your data is also kept in the cloud. A backup file is an extra safety copy.' : 'Download a backup regularly. It’s the only copy outside this browser.'}</p>
-          <div class="setting-row"><div><strong>Download backup</strong><span>Members and every period in one file (.json).</span></div><button class="btn btn-primary btn-sm" data-action="export-backup">${icon('download')}Download</button></div>
+        <article class="card settings-card-full"><h2>Your data</h2><p id="settings-data-desc">${cloudConnected ? 'Your data is also kept in the cloud. A backup file is an extra safety copy.' : 'Download a backup regularly. It’s the only copy outside this browser.'} Tap and hold (or right-click) Backup, Excel, or PDF buttons to share.</p>
+          <div class="setting-row"><div><strong>Download backup</strong><span>Members and every period in one file (.json).</span></div><button class="btn btn-primary btn-sm" data-action="export-backup" title="Click to download · Hold or right-click to share">${icon('download')}Download</button></div>
           <div class="setting-row"><div><strong>Restore from backup</strong><span>Replaces what’s in this browser with a backup file.</span></div><button class="btn btn-quiet btn-sm" data-action="import-backup">${icon('upload')}Restore</button></div>
           <div class="setting-row"><div><strong>Import your Excel tracker</strong><span>Choose the .xlsx workbook (its “Daily Log” sheet) or a CSV.</span></div><button class="btn btn-quiet btn-sm" data-action="import-file">${icon('upload')}Import</button></div>
-          <div class="setting-row"><div><strong>Export this period to Excel (.xlsx)</strong><span>Formatted workbook with dates, totals and a member summary.</span></div><button class="btn btn-quiet btn-sm" data-action="export-excel">${icon('download')}Export</button></div>
-          <div class="setting-row"><div><strong>Download Summary PDF</strong><span>Formatted statement with member settlement and chart.</span></div><button class="btn btn-quiet btn-sm" data-action="export-pdf">${icon('download')}Download</button></div>
+          <div class="setting-row"><div><strong>Export this period to Excel (.xlsx)</strong><span>Formatted workbook with dates, totals and a member summary.</span></div><button class="btn btn-quiet btn-sm" data-action="export-excel" title="Click to export · Hold or right-click to share">${icon('download')}Export</button></div>
+          <div class="setting-row"><div><strong>Download Summary PDF</strong><span>Formatted statement with member settlement and chart.</span></div><button class="btn btn-quiet btn-sm" data-action="export-pdf" title="Click to download · Hold or right-click to share">${icon('download')}Download</button></div>
         </article>
       </section>
       <section class="card danger-zone"><h2>Start over</h2><p id="settings-danger-desc">${dangerDescHtml}</p>
@@ -1672,9 +1875,181 @@
       }
     }
 
-    setTextChanged($('#settings-data-desc'), cloudConnected ? 'Your data is also kept in the cloud. A backup file is an extra safety copy.' : 'Download a backup regularly. It’s the only copy outside this browser.', animate);
+    setTextChanged($('#settings-data-desc'), (cloudConnected ? 'Your data is also kept in the cloud. A backup file is an extra safety copy.' : 'Download a backup regularly. It’s the only copy outside this browser.') + ' Tap and hold (or right-click) Backup, Excel, or PDF buttons to share.', animate);
     const dangerDescHtml = `Remove every member figure and period from this ${cloudConnected ? 'device. The shared cloud copy is kept.' : 'browser.'} <strong class="danger-note-strong">Download a backup first if you might need it.</strong>`;
     setHtmlChanged($('#settings-danger-desc'), dangerDescHtml, 'sig', dangerDescHtml, animate);
+  }
+
+  /* ---------------- History timeline ---------------- */
+  function historyCategoryMeta(cat) {
+    if (cat === 'entry') return { cls: 'cat-entry', label: 'Meals & money' };
+    if (cat === 'member') return { cls: 'cat-member', label: 'Members' };
+    if (cat === 'reminder') return { cls: 'cat-reminder', label: 'Reminder' };
+    if (cat === 'backup') return { cls: 'cat-backup', label: 'Backup & file' };
+    return { cls: 'cat-sync', label: 'Cloud sync' };
+  }
+
+  function filteredHistoryItems() {
+    if (historyFilter === 'all') return historyLog;
+    if (historyFilter === 'sync') return historyLog.filter((x) => x.category === 'sync' || x.category === 'reminder' || x.category === 'backup' || x.source === 'push');
+    return historyLog.filter((x) => x.category === historyFilter);
+  }
+
+  function historyDayLabel(dayStr) {
+    const today = todayKey();
+    if (dayStr === today) return 'Today';
+    if (dayStr === addDays(today, -1)) return 'Yesterday';
+    return fmtDate(dayStr, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+  }
+
+  function historyTimelineHtml(items) {
+    if (!items.length) {
+      const title = historyLog.length ? 'No events match this filter' : 'No activity recorded yet';
+      const msg = historyLog.length
+        ? 'Switch back to all history to view every event.'
+        : 'All meal updates, deposits, expenses, member changes, sync alerts, and reminders will appear here with exact date and time.';
+      return `<div class="empty"><strong>${esc(title)}</strong><p>${esc(msg)}</p></div>`;
+    }
+    const groups = [];
+    const groupMap = new Map();
+    items.forEach((item) => {
+      const d = new Date(item.ts);
+      const dayStr = dateKey(d);
+      let g = groupMap.get(dayStr);
+      if (!g) {
+        g = { dayStr, items: [] };
+        groupMap.set(dayStr, g);
+        groups.push(g);
+      }
+      g.items.push(item);
+    });
+    return `<div class="timeline-list">${groups.map((g) => `
+      <section class="timeline-day">
+        <header class="timeline-day-head">
+          <h2>${esc(historyDayLabel(g.dayStr))}</h2>
+          <span>${g.items.length} event${g.items.length === 1 ? '' : 's'}</span>
+        </header>
+        <div class="timeline-rail">
+          ${g.items.map((item) => {
+            const meta = historyCategoryMeta(item.category);
+            const dt = new Date(item.ts);
+            const timeStr = dt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+            const fullStamp = dt.toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'medium' });
+            const detailsHtml = item.details && item.details.length
+              ? `<ul class="timeline-details">${item.details.map((d) => `<li>${esc(d)}</li>`).join('')}</ul>`
+              : '';
+            const footHtml = item.date
+              ? `<div class="timeline-foot"><button type="button" class="link-btn" data-action="edit-day" data-date="${esc(item.date)}">Open ${esc(fmtDate(item.date))}</button></div>`
+              : '';
+            return `<article class="timeline-item">
+              <span class="timeline-dot ${meta.cls}" aria-hidden="true"></span>
+              <div class="timeline-top">
+                <div class="timeline-who">
+                  <span class="timeline-actor">${esc(item.actor || 'You')}</span>
+                  <span class="timeline-badge ${meta.cls}">${esc(meta.label)}</span>
+                </div>
+                <time class="timeline-time" datetime="${esc(dt.toISOString())}" title="${esc(fullStamp)}">${esc(timeStr)}</time>
+              </div>
+              <div class="timeline-title">${esc(item.title)}</div>
+              ${detailsHtml}
+              ${footHtml}
+            </article>`;
+          }).join('')}
+        </div>
+      </section>
+    `).join('')}</div>`;
+  }
+
+  function historyMetaUpdate(itemsCount, animate = true) {
+    setTextChanged($('#history-filter-count'), String(itemsCount), animate);
+    setTextChanged($('#history-filter-total'), String(historyLog.length), animate);
+    setTextChanged($('#history-filter-unit'), historyLog.length === 1 ? 'event' : 'events', false);
+    const resetLink = $('#history-reset-link');
+    if (resetLink) {
+      const showReset = historyFilter !== 'all';
+      resetLink.classList.toggle('is-visible', showReset);
+      if (showReset) { resetLink.removeAttribute('tabindex'); resetLink.removeAttribute('aria-hidden'); }
+      else { resetLink.setAttribute('tabindex', '-1'); resetLink.setAttribute('aria-hidden', 'true'); }
+    }
+  }
+
+  function applyHistoryFilter(nextFilter) {
+    const normalized = nextFilter || 'all';
+    const tl = $('#history-timeline');
+    if (historyFilter === normalized && tl && !tl.classList.contains('is-leaving')) return;
+    historyFilter = normalized;
+    historyFilterSeq += 1;
+    clearTimeout(historyLeaveTimer);
+    historyLeaveTimer = 0;
+    root.querySelectorAll('.history-toolbar [data-history-filter]').forEach((b) => {
+      b.setAttribute('aria-pressed', String(b.dataset.historyFilter === historyFilter));
+    });
+    if (!tl || !$('#history-filter-meta')) { renderCurrentPage(); return; }
+    const items = filteredHistoryItems();
+    const timelineHtml = historyTimelineHtml(items);
+    historyMetaUpdate(items.length, !prefersReducedMotion());
+    if (prefersReducedMotion() || tl.dataset.sig === timelineHtml) {
+      tl.classList.remove('is-leaving', 'is-animating');
+      setHtmlChanged(tl, timelineHtml, 'sig', timelineHtml, false);
+      return;
+    }
+    const seq = historyFilterSeq;
+    tl.classList.remove('is-animating');
+    tl.classList.add('is-leaving');
+    historyLeaveTimer = setTimeout(() => {
+      if (seq !== historyFilterSeq || activePage !== 'history') return;
+      historyLeaveTimer = 0;
+      tl.classList.remove('is-leaving');
+      tl.dataset.sig = timelineHtml;
+      tl.innerHTML = timelineHtml;
+      replayAnim(tl, 'is-animating');
+    }, 145);
+  }
+
+  function renderHistory() {
+    flushAllGridBaselines();
+    const items = filteredHistoryItems();
+    const timelineHtml = historyTimelineHtml(items);
+    const filters = [
+      ['all', 'All'],
+      ['entry', 'Meals & money'],
+      ['member', 'Members'],
+      ['sync', 'Sync & alerts']
+    ];
+    root.innerHTML = `
+      <section class="page-heading">
+        <div><h1>History</h1><p>Chronological timeline of every update and notification — who changed what and when.</p></div>
+        <div class="heading-actions">
+          <button class="btn btn-quiet btn-sm" id="history-clear-btn" data-action="clear-history" ${historyLog.length ? '' : 'hidden'}>${icon('trash')}Clear history</button>
+        </div>
+      </section>
+      <section class="history-filter-strip" aria-label="Filter activity history">
+        <div class="history-toolbar">
+          <div class="seg" role="group" aria-label="Filter history">
+            ${filters.map(([key, label]) => `<button type="button" data-history-filter="${key}" aria-pressed="${historyFilter === key}">${label}</button>`).join('')}
+          </div>
+          <div class="history-filter-meta" id="history-filter-meta">
+            <span class="history-count" id="history-count">Showing <b id="history-filter-count">${items.length}</b> of <span id="history-filter-total">${historyLog.length}</span> <span id="history-filter-unit">event${historyLog.length === 1 ? '' : 's'}</span></span>
+            <button type="button" class="link-btn history-reset-link${historyFilter !== 'all' ? ' is-visible' : ''}" id="history-reset-link" data-history-filter="all"${historyFilter === 'all' ? ' tabindex="-1" aria-hidden="true"' : ''}>Show all history</button>
+          </div>
+        </div>
+      </section>
+      <div class="history-timeline-wrap" id="history-timeline">${timelineHtml}</div>`;
+    const tl = $('#history-timeline');
+    if (tl) tl.dataset.sig = timelineHtml;
+    root.dataset.page = 'history';
+  }
+
+  function syncHistoryInPlace(animate = true) {
+    const items = filteredHistoryItems();
+    const timelineHtml = historyTimelineHtml(items);
+    const clearBtn = $('#history-clear-btn');
+    if (clearBtn) clearBtn.hidden = !historyLog.length;
+    root.querySelectorAll('.history-toolbar [data-history-filter]').forEach((b) => {
+      b.setAttribute('aria-pressed', String(b.dataset.historyFilter === historyFilter));
+    });
+    historyMetaUpdate(items.length, animate);
+    setHtmlChanged($('#history-timeline'), timelineHtml, 'sig', timelineHtml, animate);
   }
 
   /* ---------------- Page routing ---------------- */
@@ -1693,7 +2068,7 @@
       b.classList.toggle('active', on);
       if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
     });
-    document.title = `${{ overview: 'Overview', log: 'Daily log', members: 'Members', settings: 'Settings' }[activePage]} · Hostel Ledger`;
+    document.title = `${{ overview: 'Overview', log: 'Daily log', members: 'Members', history: 'History', settings: 'Settings' }[activePage] || 'Overview'} · Hostel Ledger`;
     updateSaveChip();
   }
 
@@ -1732,6 +2107,7 @@
       if (activePage === 'overview') syncOverviewInPlace(animate);
       else if (activePage === 'log') syncDailyLogInPlace(animate);
       else if (activePage === 'members') syncMembersInPlace(animate);
+      else if (activePage === 'history') syncHistoryInPlace(animate);
       else syncSettingsInPlace(animate);
       updateChrome(animate);
       return;
@@ -1742,6 +2118,7 @@
     if (activePage === 'overview') renderOverview();
     else if (activePage === 'log') renderDailyLog();
     else if (activePage === 'members') renderMembers();
+    else if (activePage === 'history') renderHistory();
     else renderSettings();
     if (keep && activePage === 'log') { const n = root.querySelector('.log-scroll'); if (n) { n.scrollTop = keep.t; n.scrollLeft = keep.l; } }
     if (activePage === 'overview') observeChartReveal();
@@ -1752,8 +2129,14 @@
     clearTimeout(pageLeaveTimer);
     clearTimeout(pageEnterTimer);
     clearTimeout(logLeaveTimer);
+    clearTimeout(memberLeaveTimer);
+    clearTimeout(historyLeaveTimer);
     logLeaveTimer = 0;
+    memberLeaveTimer = 0;
+    historyLeaveTimer = 0;
     logFilterSeq += 1;
+    memberFilterSeq += 1;
+    historyFilterSeq += 1;
     const seq = ++pageNavSeq;
     updateChrome(false);
     const runSwap = () => {
@@ -1771,6 +2154,7 @@
   }
 
   function switchPage(page) {
+    flushAllGridBaselines();
     if (page === activePage) {
       window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
       return;
@@ -1843,8 +2227,8 @@
     const depRows = state.members.map((m) => `<div class="e-row"><span class="e-name">${esc(m.name)}</span><div class="money-in"><i>৳</i><input class="e-in" data-f="deposit" data-m="${esc(m.id)}" type="text" inputmode="decimal" autocomplete="off" placeholder="0" value="${e.deposits[m.id] || ''}" aria-label="${esc(m.name)} deposit" /></div></div>`).join('');
     const withdrawalRows = e.withdrawals.map((w, i) => withdrawalRowHtml(w, i)).join('');
     entryForm.innerHTML = `
-      <div class="modal-head"><h2 id="entry-title">Record entry<span class="entry-today-tag" id="entry-today-tag"${isToday ? '' : ' hidden'}>Today</span></h2><button class="icon-btn" type="button" data-e="cancel" aria-label="Close">${icon('close')}</button></div>
-      <div class="day-nav"><button class="icon-btn" type="button" data-e="prev" aria-label="Previous day" ${idx <= 0 ? 'disabled' : ''}>${icon('chevL')}</button><select id="entry-date" aria-label="Day">${options}</select><button class="btn btn-quiet btn-sm entry-today-btn${isToday ? ' is-active' : ''}" type="button" data-e="today" aria-pressed="${isToday}">Today</button><button class="icon-btn" type="button" data-e="next" aria-label="Next day" ${idx >= days.length - 1 ? 'disabled' : ''}>${icon('chevR')}</button></div>
+      <div class="modal-head"><h2 id="entry-title">Record entry<span class="entry-today-tag${isToday ? ' is-visible' : ''}" id="entry-today-tag" aria-hidden="${!isToday}">Today</span></h2><button class="icon-btn" type="button" data-e="cancel" aria-label="Close">${icon('close')}</button></div>
+      <div class="day-nav"><button class="icon-btn" type="button" data-e="prev" aria-label="Previous day" ${idx <= 0 ? 'disabled' : ''}>${icon('chevL')}</button><select id="entry-date" aria-label="Day">${options}</select><div class="entry-day-actions${isToday ? ' is-today' : ''}" id="entry-day-actions"><button class="btn btn-quiet btn-sm entry-today-btn" type="button" data-e="today" aria-hidden="${isToday}"${isToday ? ' tabindex="-1"' : ''}>Today</button><button class="btn btn-primary btn-sm entry-nav-save" type="submit">Save</button></div><button class="icon-btn" type="button" data-e="next" aria-label="Next day" ${idx >= days.length - 1 ? 'disabled' : ''}>${icon('chevR')}</button></div>
       <div class="modal-body">
         <div class="entry-cols"><div class="entry-meals-col"><h3>Meals eaten</h3>${mealRows}</div>
         <div class="entry-deps-col"><h3>Member deposits (৳)</h3>${depRows}</div>
@@ -1861,10 +2245,8 @@
           <span>${responsiveLabel('Gross deposits', 'Deposits')} <b data-entry-sum="deposits"></b></span>
           <span>Expense <b data-entry-sum="expense"></b></span>
           <span>Withdrawals <b data-entry-sum="withdrawals"></b></span>
-          <span class="entry-net-cash">Net after withdrawals <b data-entry-sum="netCash"></b></span>
         </div>
-      </div>
-      <div class="modal-actions"><button class="btn btn-quiet entry-cancel" type="button" data-e="cancel">Cancel</button><div class="entry-save-actions"><button class="btn btn-quiet entry-save-next" type="button" data-e="save-next" ${idx >= days.length - 1 ? 'disabled' : ''}>Save &amp; next day</button><button class="btn btn-primary entry-save" type="submit">Save</button></div></div>`;
+      </div>`;
     updateEntrySummary();
   }
 
@@ -1916,7 +2298,7 @@
     });
     const withdrawals = validWithdrawalDrafts();
     const cashTaken = sumWithdrawals(withdrawals);
-    return { meals, dep, extra, expense, cashTaken, netCash: round3(dep + extra - cashTaken), withdrawalCount: withdrawals.length };
+    return { meals, dep, extra, expense, cashTaken, withdrawalCount: withdrawals.length };
   }
   function updateEntrySummary({ animate = false } = {}) {
     const t = readEntryTotals();
@@ -1926,8 +2308,7 @@
       meals: num(t.meals),
       deposits: money(t.dep + t.extra),
       expense: money(t.expense),
-      withdrawals: `${t.withdrawalCount} · ${money(t.cashTaken)}`,
-      netCash: money(t.netCash)
+      withdrawals: `${t.withdrawalCount} · ${money(t.cashTaken)}`
     };
     Object.entries(values).forEach(([key, text]) => {
       const target = el.querySelector(`[data-entry-sum="${key}"]`);
@@ -2001,9 +2382,8 @@
 
     const todayTag = $('#entry-today-tag');
     if (todayTag) {
-      const wasHidden = todayTag.hidden;
-      todayTag.hidden = !isToday;
-      if (wasHidden && isToday) pulseEntryNode(todayTag);
+      todayTag.classList.toggle('is-visible', isToday);
+      todayTag.setAttribute('aria-hidden', String(!isToday));
     }
 
     const dateSel = $('#entry-date');
@@ -2025,20 +2405,22 @@
     const prevBtn = entryForm.querySelector('[data-e="prev"]');
     const nextBtn = entryForm.querySelector('[data-e="next"]');
     const todayBtn = entryForm.querySelector('[data-e="today"]');
+    const dayActions = $('#entry-day-actions');
+    const navSaveBtn = entryForm.querySelector('.entry-nav-save');
     const copyPrevBtn = entryForm.querySelector('[data-e="copy-prev"]');
-    const saveNextBtn = entryForm.querySelector('[data-e="save-next"]');
     const prevFocus = document.activeElement;
     if (prevBtn) prevBtn.disabled = idx <= 0;
     if (nextBtn) nextBtn.disabled = idx >= days.length - 1;
     if (copyPrevBtn) copyPrevBtn.disabled = idx <= 0;
-    if (saveNextBtn) saveNextBtn.disabled = idx >= days.length - 1;
+    if (dayActions) dayActions.classList.toggle('is-today', isToday);
     if (todayBtn) {
-      todayBtn.classList.toggle('is-active', isToday);
-      todayBtn.setAttribute('aria-pressed', String(isToday));
+      todayBtn.setAttribute('aria-hidden', String(isToday));
+      if (isToday) todayBtn.setAttribute('tabindex', '-1');
+      else todayBtn.removeAttribute('tabindex');
     }
-    if (prevFocus && prevFocus.disabled && entryForm.contains(prevFocus)) {
-      const fallback = prevFocus === prevBtn ? nextBtn : prevFocus === nextBtn ? prevBtn : null;
-      (fallback && !fallback.disabled ? fallback : dateSel)?.focus();
+    if (prevFocus && entryForm.contains(prevFocus) && (prevFocus.disabled || prevFocus.hidden || (prevFocus === todayBtn && isToday))) {
+      const fallback = prevFocus === prevBtn ? nextBtn : prevFocus === nextBtn ? prevBtn : prevFocus === todayBtn ? navSaveBtn : null;
+      (fallback && !fallback.disabled && !fallback.hidden ? fallback : dateSel)?.focus();
     }
 
     entryForm.querySelectorAll('input[data-f="meal"]').forEach((input) => {
@@ -2054,11 +2436,28 @@
   }
   function commitEntry() {
     if (blockIfRecoveryNeeded()) return false;
+    delete gridEditBaselines[entryDate];
+    const before = snapshotEntry(getEntry(entryDate));
     const fields = entryInputs();
     fields.filter((i) => !['withdrawal-amount', 'withdrawal-taker'].includes(i.dataset.f))
       .forEach((i) => setEntryValue(entryDate, i.dataset.f, i.dataset.m || null, i.value));
     setEntryWithdrawals(entryDate, validWithdrawalDrafts());
+    const after = snapshotEntry(getEntry(entryDate));
+    const details = describeLocalDayDiff(entryDate, before, after);
     const saved = saveState();
+    if (saved && details.length) {
+      const hadAny = entryHasActivity(before);
+      const hasAny = entryHasActivity(after);
+      const label = dayLabel(entryDate);
+      recordHistoryItem({
+        actor: localActorName(),
+        category: 'entry',
+        title: !hasAny ? `Cleared ${label}` : hadAny ? `Updated ${label}` : `Added ${label}`,
+        details,
+        date: entryDate,
+        source: 'local'
+      });
+    }
     renderCurrentPage();
     if (!saved) showToast('This entry could not be saved in this browser. Download a backup before leaving.', { error: true });
     return saved;
@@ -2076,20 +2475,21 @@
       const c = cleanTyped(i.value);
       if (c !== i.value) i.value = c;
     }
-    updateEntrySummary();
+    updateEntrySummary({ animate: true });
   });
   entryForm.addEventListener('focusin', (ev) => { if (ev.target.matches('input[data-f]')) ev.target.select(); });
   entryForm.addEventListener('change', (ev) => {
     if (ev.target.id === 'entry-date') gotoEntryDay(ev.target.value);
-    else if (ev.target.matches('[data-f="withdrawal-taker"]')) updateEntrySummary();
+    else if (ev.target.matches('[data-f="withdrawal-taker"]')) updateEntrySummary({ animate: true });
   });
   entryForm.addEventListener('click', (ev) => {
     const step = ev.target.closest('[data-step]');
     if (step) {
       const input = entryForm.querySelector(`input[data-f="meal"][data-m="${step.dataset.m}"]`);
       if (!input) return;
-      input.value = String(Math.max(0, round3(toNumber(input.value) + Number(step.dataset.step)))).replace(/^0$/, '');
-      updateEntrySummary();
+      const nextVal = Math.max(0, round3(toNumber(input.value) + Number(step.dataset.step)));
+      syncEntryValue(input, nextVal);
+      updateEntrySummary({ animate: true });
       return;
     }
     const b = ev.target.closest('[data-e]');
@@ -2128,12 +2528,6 @@
         syncEntryToDate(today, true);
       }
     }
-    else if (act === 'save-next') {
-      const next = days[idx + 1];
-      if (!next || !commitEntry()) return;
-      syncEntryToDate(next);
-      showToast('Saved. Now on the next day.');
-    }
     else if (act === 'all1') {
       entryForm.querySelectorAll('input[data-f="meal"]').forEach((i) => syncEntryValue(i, 1));
       updateEntrySummary({ animate: true });
@@ -2167,13 +2561,37 @@
     const name = $('#member-name').value.trim().slice(0, 32);
     if (!name) return;
     if (state.members.some((m) => m.name.toLowerCase() === name.toLowerCase() && m.id !== editingMemberId)) { showToast(`${name} is already added.`, { error: true }); return; }
+    let historyEntry = null;
     if (editingMemberId) {
       const target = state.members.find((m) => m.id === editingMemberId);
       if (!target) return;
+      const prevName = target.name;
       target.name = name;
+      if (prevName !== name) {
+        historyEntry = {
+          actor: localActorName(),
+          category: 'member',
+          title: `Renamed member ${prevName} → ${name}`,
+          details: [`Previous name: ${prevName}`, `New name: ${name}`],
+          source: 'local'
+        };
+      }
       showToast('Name updated.');
-    } else { const dropped = dropUnusedPlaceholder(); state.members.push({ id: makeId(), name }); showToast(dropped ? `${name} added. Placeholder “${PLACEHOLDER_NAME}” removed.` : `${name} added.`); }
-    saveState(); closeDialogSmooth(memberDialog); renderCurrentPage();
+    } else {
+      const dropped = dropUnusedPlaceholder();
+      state.members.push({ id: makeId(), name });
+      historyEntry = {
+        actor: localActorName(),
+        category: 'member',
+        title: `Added member ${name}`,
+        details: dropped ? [`Removed unused placeholder “${PLACEHOLDER_NAME}”`] : [`Total members: ${state.members.length}`],
+        source: 'local'
+      };
+      showToast(dropped ? `${name} added. Placeholder “${PLACEHOLDER_NAME}” removed.` : `${name} added.`);
+    }
+    saveState();
+    if (historyEntry) recordHistoryItem(historyEntry);
+    closeDialogSmooth(memberDialog); renderCurrentPage();
   });
   $('#member-close').addEventListener('click', () => closeDialogSmooth(memberDialog));
   $('#member-cancel').addEventListener('click', () => closeDialogSmooth(memberDialog));
@@ -2194,7 +2612,7 @@
     const member = state.members.find((m) => m.id === id);
     if (!member) return;
     if (state.members.length <= 1) { showToast('At least one member must remain.', { error: true }); return; }
-    const ok = await askConfirm({ title: `Remove ${member.name}?`, message: 'Their meals and deposits will be removed from every saved period. Any cash withdrawals assigned to them will remain recorded as shared / other. You can undo right after.', confirmLabel: 'Remove member', danger: true, confirmationText: member.name, confirmationPrompt: `Type ${member.name} to confirm member removal.` });
+    const ok = await askConfirm({ title: `Remove ${member.name}?`, message: 'Their meals and deposits will be removed from every saved period. Any cash withdrawals assigned to them will remain recorded as shared / other. You can undo right after.', confirmLabel: 'Remove member', danger: true, confirmationText: member.name, confirmationPrompt: `Type ${member.name} to confirm member removal.`, confirmationPromptHtml: `Type <strong>${esc(member.name)}</strong> to confirm member removal.` });
     if (!ok) return;
     const snapshot = JSON.stringify(state);
     state.members = state.members.filter((m) => m.id !== id);
@@ -2207,8 +2625,28 @@
         if (!entryHasActivity(e)) delete p.entries[date];
       }
     }
-    saveState(); renderCurrentPage();
-    showToast(`${member.name} removed.`, { action: { label: 'Undo', fn: () => { state = normalizeState(JSON.parse(snapshot)); saveState(); renderCurrentPage(); showToast(`${member.name} restored.`); } } });
+    saveState();
+    recordHistoryItem({
+      actor: localActorName(),
+      category: 'member',
+      title: `Removed member ${member.name}`,
+      details: ['Meals and deposits removed from saved periods'],
+      source: 'local'
+    });
+    renderCurrentPage();
+    showToast(`${member.name} removed.`, { action: { label: 'Undo', fn: () => {
+      state = normalizeState(JSON.parse(snapshot));
+      saveState();
+      recordHistoryItem({
+        actor: localActorName(),
+        category: 'member',
+        title: `Restored member ${member.name}`,
+        details: ['Undid member removal'],
+        source: 'local'
+      });
+      renderCurrentPage();
+      showToast(`${member.name} restored.`);
+    } } });
   }
 
   /* ---------------- Files: download helpers ---------------- */
@@ -2234,6 +2672,13 @@
     state.lastBackup = new Date().toISOString();
     saveState();
     download(`hostel-ledger-backup-${todayKey()}.json`, JSON.stringify(state, null, 2), 'application/json;charset=utf-8');
+    recordHistoryItem({
+      actor: localActorName(),
+      category: 'backup',
+      title: 'Downloaded backup (.json)',
+      details: [`${state.members.length} members · ${countEntries()} days`],
+      source: 'local'
+    });
     showToast('Backup downloaded. Keep it somewhere safe.');
     if (activePage === 'overview' || activePage === 'settings') renderCurrentPage();
   }
@@ -2261,7 +2706,8 @@
     round3, calc, periodLabel, getEntry, nonNegative, statusFor, periodDays, download, showToast,
     blockIfRecoveryNeeded, ensurePeriod, dateKey, dateFromKey, periodLen, addDays, sumWithdrawals,
     fmtDate, askConfirm, makeId, saveState, renderCurrentPage, getState: () => state,
-    dropUnusedPlaceholder, placeholderName: PLACEHOLDER_NAME
+    dropUnusedPlaceholder, placeholderName: PLACEHOLDER_NAME,
+    recordHistory: (item) => recordHistoryItem(Object.assign({ actor: localActorName() }, item))
   });
   async function exportExcel() {
     const mod = await loadXlsxIo();
@@ -2305,7 +2751,8 @@
     ta.remove();
     return ok;
   }
-  async function copySummary() {
+
+  function buildSummaryText() {
     const s = calc();
     const chatMoney = (value) => {
       const n = Math.round((Number(value) || 0) * 100) / 100;
@@ -2377,9 +2824,127 @@
     if (s.settledCount > 0) summaryParts.push(`${s.settledCount} settled`);
     lines.push(`📌 *Summary:* ${summaryParts.join(' · ') || 'All member balances settled'}`);
     lines.push(`✓ Cash in hand reconciles with member balances`);
+    return lines.join('\n');
+  }
 
-    const ok = await copyText(lines.join('\n'));
+  async function copySummary() {
+    const ok = await copyText(buildSummaryText());
     showToast(ok ? 'Summary copied. Ready to paste into WhatsApp or Messenger.' : 'Could not copy summary.', { error: !ok });
+  }
+
+  async function buildSharePayload(action) {
+    if (action === 'copy-summary') {
+      return {
+        label: 'Summary',
+        shareData: {
+          title: `Hostel Ledger · ${periodLabel()}`,
+          text: buildSummaryText()
+        }
+      };
+    }
+    if (action === 'export-pdf') {
+      const mod = await loadPdfExport();
+      const res = await mod.generatePdf(xlsxContext());
+      const file = new File([res.bytes], res.filename, { type: res.mime });
+      return {
+        label: 'Summary PDF',
+        fallbackFile: res,
+        shareData: {
+          title: `Hostel Ledger Summary · ${periodLabel()}`,
+          text: `Hostel Ledger summary PDF (${periodLabel()})`,
+          files: [file]
+        }
+      };
+    }
+    if (action === 'export-excel') {
+      const mod = await loadXlsxIo();
+      const res = mod.generateExcel(xlsxContext());
+      const file = new File([res.bytes], res.filename, { type: res.mime });
+      return {
+        label: 'Excel workbook',
+        fallbackFile: res,
+        shareData: {
+          title: `Hostel Ledger Workbook · ${periodLabel()}`,
+          text: `Hostel Ledger Excel workbook (${periodLabel()})`,
+          files: [file]
+        }
+      };
+    }
+    if (action === 'export-backup') {
+      if (storageLoadError && typeof rawSavedData === 'string' && rawSavedData.length) {
+        const filename = `hostel-ledger-recovery-copy-${todayKey()}.json`;
+        const mime = 'application/json;charset=utf-8';
+        return {
+          label: 'Recovery backup',
+          fallbackFile: { filename, bytes: rawSavedData, mime },
+          shareData: {
+            title: 'Hostel Ledger Recovery Backup',
+            files: [new File([rawSavedData], filename, { type: 'application/json' })]
+          }
+        };
+      }
+      state.lastBackup = new Date().toISOString();
+      saveState();
+      const jsonText = JSON.stringify(state, null, 2);
+      const filename = `hostel-ledger-backup-${todayKey()}.json`;
+      const file = new File([jsonText], filename, { type: 'application/json' });
+      return {
+        label: 'Backup',
+        fallbackFile: { filename, bytes: jsonText, mime: 'application/json;charset=utf-8' },
+        shareData: {
+          title: 'Hostel Ledger Backup',
+          text: `Hostel Ledger backup (${todayKey()})`,
+          files: [file]
+        }
+      };
+    }
+    return null;
+  }
+
+  async function shareAction(action) {
+    if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
+      showToast('Web Share is not supported in this browser. Click normally to copy or download.', { error: true });
+      return;
+    }
+    try {
+      const built = await buildSharePayload(action);
+      if (!built) return;
+      const { label, shareData, fallbackFile } = built;
+      if (shareData.files && typeof navigator.canShare === 'function' && !navigator.canShare({ files: shareData.files })) {
+        if (fallbackFile) {
+          download(fallbackFile.filename, fallbackFile.bytes, fallbackFile.mime);
+          showToast(`File sharing is not supported in this browser; downloaded ${label} instead.`);
+        } else {
+          showToast('File sharing is not supported in this browser.', { error: true });
+        }
+        return;
+      }
+      try {
+        await navigator.share(shareData);
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        if (err && err.name === 'NotAllowedError') {
+          showToast(`${label} is ready to share.`, {
+            duration: 10000,
+            action: {
+              label: 'Share now',
+              fn: () => {
+                navigator.share(shareData).catch((retryErr) => {
+                  if (!retryErr || retryErr.name !== 'AbortError') {
+                    showToast(retryErr.message || `Could not share ${label}.`, { error: true });
+                  }
+                });
+              }
+            }
+          });
+          return;
+        }
+        throw err;
+      }
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      showToast((err && err.message) || 'Could not share item.', { error: true });
+    }
   }
 
   async function handleImportFile(file) {
@@ -2395,15 +2960,94 @@
   periodPicker.addEventListener('change', () => { if (/^\d{4}-\d{2}-\d{2}$/.test(periodPicker.value)) setPeriod(periodPicker.value); else periodPicker.value = state.currentPeriod; });
   $('#quick-add').addEventListener('click', () => openEntry());
 
+  const SHAREABLE_SELECTOR = '[data-action="copy-summary"], [data-action="export-pdf"], [data-action="export-excel"], [data-action="export-backup"]';
+  let suppressNextClickUntil = 0;
+  let holdTimer = null;
+  let holdTarget = null;
+  let holdStartX = 0;
+  let holdStartY = 0;
+  let holdTriggered = false;
+
+  function clearHoldState() {
+    if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+    if (holdTarget) { holdTarget.classList.remove('is-holding'); holdTarget = null; }
+    holdTriggered = false;
+  }
+
+  document.addEventListener('pointerdown', (ev) => {
+    if (ev.pointerType === 'mouse' || ev.button !== 0) return;
+    const b = ev.target.closest(SHAREABLE_SELECTOR);
+    if (!b || b.disabled) return;
+    clearHoldState();
+    holdTarget = b;
+    holdStartX = ev.clientX;
+    holdStartY = ev.clientY;
+    b.classList.add('is-holding');
+    holdTimer = setTimeout(() => {
+      holdTimer = null;
+      if (!holdTarget || !holdTarget.isConnected) return;
+      holdTriggered = true;
+      if (navigator.vibrate) { try { navigator.vibrate(14); } catch (e) { /* ignore */ } }
+    }, 450);
+  }, { passive: true });
+
+  document.addEventListener('pointermove', (ev) => {
+    if (!holdTarget) return;
+    if (Math.hypot(ev.clientX - holdStartX, ev.clientY - holdStartY) > 14) {
+      clearHoldState();
+    }
+  }, { passive: true });
+
+  document.addEventListener('pointerup', (ev) => {
+    if (!holdTarget) return;
+    const b = holdTarget;
+    const shouldShare = holdTriggered && ev.pointerType !== 'mouse';
+    clearHoldState();
+    if (shouldShare) {
+      suppressNextClickUntil = Date.now() + 700;
+      shareAction(b.dataset.action);
+    }
+  });
+
+  document.addEventListener('pointercancel', clearHoldState);
+
+  document.addEventListener('contextmenu', (ev) => {
+    const b = ev.target.closest(SHAREABLE_SELECTOR);
+    if (!b || b.disabled) return;
+    ev.preventDefault();
+    clearHoldState();
+    suppressNextClickUntil = Date.now() + 700;
+    shareAction(b.dataset.action);
+  });
+
   document.addEventListener('click', async (ev) => {
     const b = ev.target.closest('[data-action]');
     if (!b) return;
     ev.preventDefault();
+    if (Date.now() < suppressNextClickUntil && b.matches(SHAREABLE_SELECTOR)) {
+      suppressNextClickUntil = 0;
+      return;
+    }
     const a = b.dataset.action;
     try {
       if (a === 'go-overview') switchPage('overview');
       else if (a === 'go-log') switchPage('log');
       else if (a === 'go-members') switchPage('members');
+      else if (a === 'go-history') switchPage('history');
+      else if (a === 'clear-history') {
+        const ok = await askConfirm({
+          title: 'Clear activity history?',
+          message: 'This clears the notification and activity timeline on this device. Your ledger figures and members will not be changed.',
+          confirmLabel: 'Clear history',
+          confirmIcon: 'trash',
+          danger: true
+        });
+        if (ok) {
+          clearHistory();
+          renderCurrentPage();
+          showToast('History timeline cleared.');
+        }
+      }
       else if (a === 'jump-today') {
         const today = todayKey();
         if (!periodDays().includes(today)) {
@@ -2460,10 +3104,13 @@
           danger: true,
           confirmationText: 'Hostel Ledger',
           confirmationPrompt: 'Type Hostel Ledger to confirm starting over.',
+          confirmationPromptHtml: 'Type <strong>Hostel Ledger</strong> to confirm starting over.',
           extraAction: { label: 'Download backup', icon: 'download', fn: exportBackup }
         });
         if (ok) {
           if (cloudOn) window.HLCloud.disconnect();
+          gridEditBaselines = Object.create(null);
+          clearHistory();
           storageLoadError = false; rawSavedData = null; state = initialState(); ensurePeriod(state.currentPeriod); saveState();
           const prevPage = activePage;
           activePage = 'overview';
@@ -2606,22 +3253,30 @@
     const i = ev.target.closest('input[data-kind][data-date]');
     if (!i) return;
     if (blockIfRecoveryNeeded()) { renderCurrentPage(); return; }
+    const editedDate = i.dataset.date;
+    if (!gridEditBaselines[editedDate]) gridEditBaselines[editedDate] = snapshotEntry(getEntry(editedDate));
     const c = cleanTyped(i.value);
     if (c !== i.value) i.value = c;
-    setEntryValue(i.dataset.date, i.dataset.kind, i.dataset.member || null, i.value);
+    setEntryValue(editedDate, i.dataset.kind, i.dataset.member || null, i.value);
     saveState();
     updateLogComputed();
     /* typing saves on every keystroke; confirm once, shortly after the person pauses */
     clearTimeout(gridToastTimer);
-    const editedDate = i.dataset.date;
-    gridToastTimer = setTimeout(() => showToast(`Saved ${fmtDate(editedDate, { weekday: 'short', day: 'numeric', month: 'short' })}.`), 1200);
+    gridToastTimer = setTimeout(() => {
+      flushGridBaseline(editedDate);
+      showToast(`Saved ${fmtDate(editedDate, { weekday: 'short', day: 'numeric', month: 'short' })}.`);
+    }, 1200);
   });
   root.addEventListener('mouseover', (ev) => {
     const col = ev.target.closest('.bars .col[data-chart-date]');
     if (col && col.dataset.chartDate !== activeChartDate) focusChartBar(col.dataset.chartDate);
   });
   root.addEventListener('focusin', (ev) => {
-    if (ev.target.matches('input.cell')) ev.target.select();
+    if (ev.target.matches('input.cell')) {
+      const d = ev.target.dataset.date;
+      if (d && !gridEditBaselines[d]) gridEditBaselines[d] = snapshotEntry(getEntry(d));
+      ev.target.select();
+    }
   });
   root.addEventListener('keydown', (ev) => {
     const inReadout = ev.target.closest('#chart-readout');
@@ -2667,6 +3322,11 @@
     const mf = ev.target.closest('[data-member-filter]');
     if (mf) {
       applyMemberFilter(mf.dataset.memberFilter);
+      return;
+    }
+    const hf = ev.target.closest('[data-history-filter]');
+    if (hf) {
+      applyHistoryFilter(hf.dataset.historyFilter || 'all');
       return;
     }
     const prefBtn = ev.target.closest('[data-push-pref]');
@@ -2721,10 +3381,20 @@
     try {
       const next = normalizeState(JSON.parse(await file.text()));
       const cloudOn = !!(window.HLCloud && window.HLCloud.isConnected());
-      const ok = await askConfirm({ title: 'Restore this backup?', message: `It has ${next.members.length} members and ${Object.values(next.periods).reduce((n, p) => n + Object.keys(p.entries).length, 0)} days of records. This replaces everything currently saved in this browser.${cloudOn ? ' Cloud sync is on, so this also replaces the shared cloud copy for every device.' : ''}`, confirmLabel: 'Restore', danger: true });
+      const daysCount = Object.values(next.periods).reduce((n, p) => n + Object.keys(p.entries).length, 0);
+      const ok = await askConfirm({ title: 'Restore this backup?', message: `It has ${next.members.length} members and ${daysCount} days of records. This replaces everything currently saved in this browser.${cloudOn ? ' Cloud sync is on, so this also replaces the shared cloud copy for every device.' : ''}`, confirmLabel: 'Restore', danger: true });
       if (!ok) return;
       if (cloudOn) window.HLCloud.allowMassDelete();
-      storageLoadError = false; rawSavedData = null; state = next; ensurePeriod(state.currentPeriod); saveState(); renderCurrentPage(); showToast(storageOK ? 'Backup restored.' : 'Backup loaded, but this browser could not save it.');
+      storageLoadError = false; rawSavedData = null; state = next; ensurePeriod(state.currentPeriod); saveState();
+      recordHistoryItem({
+        actor: localActorName(),
+        category: 'backup',
+        title: `Restored backup (${file.name})`,
+        details: [`${next.members.length} members · ${daysCount} days of records`],
+        source: 'local'
+      });
+      renderCurrentPage();
+      showToast(storageOK ? 'Backup restored.' : 'Backup loaded, but this browser could not save it.');
     } catch (err) { showToast(err instanceof SyntaxError ? 'That file isn’t a valid backup.' : err.message, { error: true }); }
   });
   $('#import-file').addEventListener('change', async (ev) => {
@@ -2734,7 +3404,10 @@
     try { await handleImportFile(file); } catch (err) { showToast(err.message || 'Could not import this file.', { error: true }); }
   });
 
-  window.addEventListener('beforeunload', (ev) => { if (!storageOK && countEntries() > 0) { ev.preventDefault(); ev.returnValue = ''; } });
+  window.addEventListener('beforeunload', (ev) => {
+    flushAllGridBaselines();
+    if (!storageOK && countEntries() > 0) { ev.preventDefault(); ev.returnValue = ''; }
+  });
 
   window.hlToast = showToast;
 
@@ -2748,14 +3421,41 @@
     try {
       const q = new URLSearchParams(searchStr);
       const pg = q.get('page');
-      if (pg && ['overview', 'log', 'members', 'settings'].includes(pg)) switchPage(pg);
+      if (pg && ['overview', 'log', 'members', 'history', 'settings'].includes(pg)) switchPage(pg);
       if (q.has('add')) setTimeout(() => openEntry(), 60);
       if (pg || q.has('add')) history.replaceState(null, '', location.pathname);
     } catch (e) { /* ignore */ }
   }
 
-  /* App shortcuts (long-press the home-screen icon) and notification click deep links: ?add=1 and ?page=log */
+  /* App shortcuts (long-press the home-screen icon) and notification click deep links: ?add=1 and ?page=history */
   if (location.search) handleDeepLinkSearch(location.search);
+
+  function drainPushNotificationHistory() {
+    if (typeof indexedDB === 'undefined') return;
+    try {
+      const req = indexedDB.open('hostel-ledger-notifs', 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('items')) db.createObjectStore('items', { keyPath: 'id' });
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('items')) { db.close(); return; }
+        const tx = db.transaction('items', 'readwrite');
+        const store = tx.objectStore('items');
+        const allReq = store.getAll();
+        allReq.onsuccess = () => {
+          const items = allReq.result;
+          if (Array.isArray(items) && items.length) {
+            recordHistoryBatch(items);
+            store.clear();
+          }
+        };
+        tx.oncomplete = () => db.close();
+        tx.onerror = () => db.close();
+      };
+    } catch (e) { /* ignore */ }
+  }
 
   if (navigator.serviceWorker) {
     navigator.serviceWorker.addEventListener('message', (ev) => {
@@ -2764,6 +3464,9 @@
           const parsed = new URL(ev.data.url, location.origin);
           handleDeepLinkSearch(parsed.search);
         } catch (e) { /* ignore */ }
+      } else if (ev.data && ev.data.type === 'HL_PUSH_RECEIVED' && ev.data.item) {
+        recordHistoryItem(ev.data.item);
+        drainPushNotificationHistory();
       }
     });
   }
@@ -2775,6 +3478,15 @@
     const today = todayKey();
     if (lastMealReminderDate !== today) {
       lastMealReminderDate = today;
+      recordHistoryItem({
+        id: `reminder:${today}`,
+        actor: 'System',
+        category: 'reminder',
+        title: '11 PM Meal Reminder',
+        details: [`Today’s meals (${fmtDate(today)}) had not been added by 11:00 PM`],
+        date: today,
+        source: 'local'
+      });
       showToast('11 PM Meal Reminder: Today’s meals have not been added yet.', {
         error: true,
         action: {
@@ -2799,8 +3511,12 @@
     : (fn) => setTimeout(fn, 200);
   scheduleIdle(() => {
     saveState(true);
+    drainPushNotificationHistory();
     checkMealReminder();
     setInterval(checkMealReminder, 60000);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') drainPushNotificationHistory();
+    });
     try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) { /* ignore */ }
     window.addEventListener('storage', (ev) => {
       if (ev.key !== STORAGE_KEY || !ev.newValue) return;

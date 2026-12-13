@@ -5,8 +5,14 @@ const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
 const STATIC_DIR = path.join(__dirname, 'hostel-ledger-pwa');
+const PUBLIC_DIR = path.join(__dirname, 'public');
+
+app.disable('x-powered-by');
 
 app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+
   if (req.path === '/' || req.path === '/index.html' || req.path === '/sw.js' || req.path === '/manifest.webmanifest' || req.path.endsWith('.js') || req.path.endsWith('.css')) {
     res.setHeader('Cache-Control', 'no-cache');
   }
@@ -17,6 +23,7 @@ app.use((req, res, next) => {
 });
 
 app.use(express.static(STATIC_DIR, { extensions: ['html'] }));
+app.use(express.static(PUBLIC_DIR));
 
 app.use((req, res) => {
   if ((req.method === 'GET' || req.method === 'HEAD') && !path.extname(req.path) && req.accepts('html')) {
@@ -25,6 +32,14 @@ app.use((req, res) => {
   return res.status(404).end();
 });
 
-app.listen(PORT, HOST, () => {
+const server = app.listen(PORT, HOST, () => {
   console.log(`Hostel Ledger server listening on http://${HOST}:${PORT}`);
 });
+
+process.on('SIGTERM', () => {
+  server.close(() => process.exit(0));
+});
+process.on('SIGINT', () => {
+  server.close(() => process.exit(0));
+});
+

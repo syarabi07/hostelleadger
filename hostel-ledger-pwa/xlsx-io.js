@@ -509,7 +509,7 @@
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><dimension ref="A1:H${wdTotalRow}"/><sheetViews><sheetView showGridLines="0" workbookViewId="0"><pane ySplit="7" topLeftCell="A8" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A8" sqref="A8"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="22"/><cols>${cols}</cols><sheetData>${rows.join('')}</sheetData><mergeCells count="${merges.length}">${merges.map((r) => `<mergeCell ref="${r}"/>`).join('')}</mergeCells><pageMargins left="0.3" right="0.3" top="0.45" bottom="0.45" header="0.2" footer="0.2"/><pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="1"/></worksheet>`;
   }
 
-  function exportExcel(ctx) {
+  function generateExcel(ctx) {
     const s = ctx.calc();
     const sst = makeSharedStrings();
     const dailySheet = makeDailyLogSheet(ctx, s, sst);
@@ -528,7 +528,16 @@
       'xl/worksheets/sheet2.xml': dailySheet.xml
     };
     const bytes = buildXlsxZip(files);
-    ctx.download(`hostel-ledger-${ctx.getState().currentPeriod}.xlsx`, bytes, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    return {
+      filename: `hostel-ledger-${ctx.getState().currentPeriod}.xlsx`,
+      bytes,
+      mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    };
+  }
+
+  function exportExcel(ctx) {
+    const file = generateExcel(ctx);
+    ctx.download(file.filename, file.bytes, file.mime);
     ctx.showToast('Excel workbook downloaded.');
   }
 
@@ -776,9 +785,20 @@
     state.currentPeriod = parsed.start;
     const droppedPlaceholder = ctx.dropUnusedPlaceholder ? ctx.dropUnusedPlaceholder() : false;
     ctx.saveState();
+    if (typeof ctx.recordHistory === 'function') {
+      const importDetails = [`File: ${file.name}`, `Imported ${withData} day${withData === 1 ? '' : 's'} starting ${ctx.fmtDate(parsed.start, { day: 'numeric', month: 'short', year: 'numeric' })}`];
+      if (newNames.length) importDetails.push(`New members added: ${newNames.join(', ')}`);
+      ctx.recordHistory({
+        category: 'backup',
+        title: `Imported spreadsheet (${withData} day${withData === 1 ? '' : 's'})`,
+        details: importDetails,
+        date: parsed.start,
+        source: 'local'
+      });
+    }
     ctx.renderCurrentPage();
     ctx.showToast(`Imported ${withData} day${withData === 1 ? '' : 's'} from ${file.name}.` + (droppedPlaceholder ? ` Placeholder “${ctx.placeholderName}” removed.` : ''));
   }
 
-  window.hlXlsxIo = { exportExcel, handleImportFile };
+  window.hlXlsxIo = { exportExcel, generateExcel, handleImportFile };
 })();
