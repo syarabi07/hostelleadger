@@ -330,9 +330,12 @@ Deno.serve(async (req: Request) => {
 
       const { appServer } = await getPushContext();
       const now = Date.now();
+      const hasActorPrefix = /^(done by|updated by)\b/i.test(summary) ||
+        summary.toLowerCase().startsWith(deviceName.toLowerCase() + " ");
+      const notifBody = hasActorPrefix ? summary : `Done by ${deviceName}: ${summary}`;
       const result = await sendToSubscriptions(appServer, subs, {
-        title: `${deviceName} · Hostel Ledger`,
-        body: summary,
+        title: `Updated by ${deviceName} · Hostel Ledger`,
+        body: notifBody,
         tag: `hl-sync-${now}`,
         url: "./?page=history",
         actor: deviceName,

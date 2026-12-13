@@ -14,7 +14,6 @@
   const MAX_HISTORY_ITEMS = 400;
   const PLACEHOLDER_ID = 'member_user';
   const PLACEHOLDER_NAME = 'User';
-  const BACKUP_REMINDER_DAYS = 7;
   const $ = (sel, scope = document) => scope.querySelector(sel);
   const root = $('#page-root');
   const periodPicker = $('#period-picker');
@@ -110,6 +109,10 @@
 
   const makeId = () => `m_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   const round3 = (v) => Math.round((Number(v) + Number.EPSILON) * 1000) / 1000;
+  const round2 = (v) => {
+    const n = Math.round((Number(v) + Number.EPSILON) * 100) / 100;
+    return Math.abs(n) < 0.005 ? 0 : n;
+  };
   const BN_DIGITS = '০১২৩৪৫৬৭৮৯';
 
   function toNumber(value) {
@@ -211,10 +214,24 @@
     };
   }
 
+  function storageRead(key) {
+    if (window.HLStorage) return window.HLStorage.getItem(key);
+    return localStorage.getItem(key);
+  }
+
+  function storageWrite(key, val) {
+    if (window.HLStorage) return window.HLStorage.setItem(key, val);
+    localStorage.setItem(key, val);
+    return true;
+  }
+
   function loadState() {
     let saved = null;
     try {
-      saved = localStorage.getItem(STORAGE_KEY);
+      saved = storageRead(STORAGE_KEY);
+      storageOK = true;
+      storageLoadError = false;
+      rawSavedData = null;
       return saved ? normalizeState(JSON.parse(saved)) : initialState();
     } catch (err) {
       console.warn('Could not load saved data', err);
@@ -227,24 +244,23 @@
     }
   }
 
-  let state = loadState();
+  let state = initialState();
   ensurePeriod(state.currentPeriod);
-
 
   function loadHistory() {
     try {
-      const raw = localStorage.getItem(HISTORY_KEY);
+      const raw = storageRead(HISTORY_KEY);
       const parsed = raw ? JSON.parse(raw) : [];
       return Array.isArray(parsed) ? parsed : [];
     } catch (e) {
       return [];
     }
   }
-  let historyLog = loadHistory();
+  let historyLog = [];
 
   function saveHistory() {
     try {
-      localStorage.setItem(HISTORY_KEY, JSON.stringify(historyLog));
+      storageWrite(HISTORY_KEY, JSON.stringify(historyLog));
     } catch (e) {
       /* ignore quota error */
     }
@@ -256,6 +272,10 @@
     if (typeof indexedDB !== 'undefined') {
       try {
         const req = indexedDB.open('hostel-ledger-notifs', 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains('items')) db.createObjectStore('items', { keyPath: 'id' });
+        };
         req.onsuccess = () => {
           const db = req.result;
           if (db.objectStoreNames.contains('items')) {
@@ -340,8 +360,12 @@
       const m = state.members.find((x) => x.id === id);
       return m ? m.name : 'Member';
     };
-    const fmtVal = (n) => String(round3(Number(n) || 0));
-    const fmtTk = (n) => `৳${fmtVal(n)}`;
+    const fmtVal = (n) => num(round3(Number(n) || 0));
+    const fmtTk = (n) => money(Number(n) || 0);
+    const mealWord = (n) => {
+      const v = round3(Number(n) || 0);
+      return `${fmtVal(v)} ${Math.abs(v - 1) < 0.0005 ? 'meal' : 'meals'}`;
+    };
     const oldMeals = (oldE && oldE.meals) || {};
     const newMeals = (newE && newE.meals) || {};
     const oldDeps = (oldE && oldE.deposits) || {};
@@ -353,8 +377,12 @@
     mealIds.forEach((id) => {
       const a = round3(oldMeals[id] || 0);
       const b = round3(newMeals[id] || 0);
-      if (a === b) return;
-      mealParts.push(a > 0 ? `${memberName(id)} ${fmtVal(a)}→${fmtVal(b)}` : `${memberName(id)} ${fmtVal(b)}`);
+      if (Math.abs(a - b) <= 0.0005) return;
+      const whoName = memberName(id);
+      if (a === 0) mealParts.push(`Added ${mealWord(b)} for ${whoName}`);
+      else if (b === 0) mealParts.push(`Deleted ${mealWord(a)} for ${whoName}`);
+      else if (b > a) mealParts.push(`Added +${mealWord(round3(b - a))} for ${whoName} (${fmtVal(a)} → ${fmtVal(b)})`);
+      else mealParts.push(`Removed −${mealWord(round3(a - b))} for ${whoName} (${fmtVal(a)} → ${fmtVal(b)})`);
     });
     if (mealParts.length) changes.push(`Meals: ${mealParts.join(', ')}`);
 
@@ -363,28 +391,76 @@
     depIds.forEach((id) => {
       const a = round3(oldDeps[id] || 0);
       const b = round3(newDeps[id] || 0);
-      if (a === b) return;
-      depParts.push(a > 0 ? `${memberName(id)} ${fmtTk(a)}→${fmtTk(b)}` : `${memberName(id)} ${fmtTk(b)}`);
+      if (Math.abs(a - b) <= 0.0005) return;
+      const whoName = memberName(id);
+      if (a === 0) depParts.push(`Added ${fmtTk(b)} deposit for ${whoName}`);
+      else if (b === 0) depParts.push(`Deleted ${fmtTk(a)} deposit for ${whoName}`);
+      else if (b > a) depParts.push(`Added +${fmtTk(round3(b - a))} deposit for ${whoName} (${fmtTk(a)} → ${fmtTk(b)})`);
+      else depParts.push(`Removed −${fmtTk(round3(a - b))} deposit for ${whoName} (${fmtTk(a)} → ${fmtTk(b)})`);
     });
     if (depParts.length) changes.push(`Deposits: ${depParts.join(', ')}`);
 
     const oldExtra = round3((oldE && oldE.extra) || 0);
     const newExtra = round3((newE && newE.extra) || 0);
-    if (oldExtra !== newExtra) changes.push(oldExtra > 0 ? `Extra pool: ${fmtTk(oldExtra)}→${fmtTk(newExtra)}` : `Extra pool: ${fmtTk(newExtra)}`);
+    if (Math.abs(oldExtra - newExtra) > 0.0005) {
+      if (oldExtra === 0) changes.push(`Extra pool: Added ${fmtTk(newExtra)}`);
+      else if (newExtra === 0) changes.push(`Extra pool: Deleted ${fmtTk(oldExtra)}`);
+      else if (newExtra > oldExtra) changes.push(`Extra pool: Added +${fmtTk(round3(newExtra - oldExtra))} (${fmtTk(oldExtra)} → ${fmtTk(newExtra)})`);
+      else changes.push(`Extra pool: Removed −${fmtTk(round3(oldExtra - newExtra))} (${fmtTk(oldExtra)} → ${fmtTk(newExtra)})`);
+    }
 
     const oldExp = round3((oldE && oldE.expense) || 0);
     const newExp = round3((newE && newE.expense) || 0);
-    if (oldExp !== newExp) changes.push(oldExp > 0 ? `Expense: ${fmtTk(oldExp)}→${fmtTk(newExp)}` : `Expense: ${fmtTk(newExp)}`);
+    if (Math.abs(oldExp - newExp) > 0.0005) {
+      if (oldExp === 0) changes.push(`Kitchen expense: Added ${fmtTk(newExp)}`);
+      else if (newExp === 0) changes.push(`Kitchen expense: Deleted ${fmtTk(oldExp)}`);
+      else if (newExp > oldExp) changes.push(`Kitchen expense: Added +${fmtTk(round3(newExp - oldExp))} (${fmtTk(oldExp)} → ${fmtTk(newExp)})`);
+      else changes.push(`Kitchen expense: Removed −${fmtTk(round3(oldExp - newExp))} (${fmtTk(oldExp)} → ${fmtTk(newExp)})`);
+    }
 
-    const summarizeWd = (list) => (list || []).map((w) => `${fmtTk(w.amount)} (${w.takenBy ? memberName(w.takenBy) : 'Shared'})`).join(', ');
+    const takerLabel = (w) => (w && w.takenBy ? memberName(w.takenBy) : 'Shared / other');
     const oldWd = (oldE && Array.isArray(oldE.withdrawals)) ? oldE.withdrawals : [];
     const newWd = (newE && Array.isArray(newE.withdrawals)) ? newE.withdrawals : [];
-    const oldWdSig = JSON.stringify(oldWd.map((w) => [round3(w.amount), w.takenBy || '']));
-    const newWdSig = JSON.stringify(newWd.map((w) => [round3(w.amount), w.takenBy || '']));
+    const oldWdSig = JSON.stringify(oldWd.map((w) => [w.id || '', round3(w.amount), w.takenBy || '']));
+    const newWdSig = JSON.stringify(newWd.map((w) => [w.id || '', round3(w.amount), w.takenBy || '']));
     if (oldWdSig !== newWdSig) {
-      if (!newWd.length) changes.push(`Cleared withdrawals (was ${summarizeWd(oldWd)})`);
-      else if (!oldWd.length) changes.push(`Withdrawals: ${summarizeWd(newWd)}`);
-      else changes.push(`Withdrawals: ${summarizeWd(oldWd)} → ${summarizeWd(newWd)}`);
+      const wdParts = [];
+      const oldById = new Map(oldWd.filter((w) => w && w.id).map((w) => [w.id, w]));
+      const newById = new Map(newWd.filter((w) => w && w.id).map((w) => [w.id, w]));
+      if (oldWd.length > 0 && newWd.length === 0) {
+        if (oldWd.length === 1) {
+          wdParts.push(`Deleted ${fmtTk(oldWd[0].amount)} withdrawal (${takerLabel(oldWd[0])})`);
+        } else {
+          wdParts.push(`Deleted ${oldWd.length} withdrawals (${oldWd.map((w) => `${fmtTk(w.amount)} ${takerLabel(w)}`).join(', ')})`);
+        }
+      } else if (oldById.size === oldWd.length && newById.size === newWd.length) {
+        newWd.forEach((nw) => {
+          const ow = oldById.get(nw.id);
+          if (!ow) {
+            wdParts.push(`Added ${fmtTk(nw.amount)} withdrawal (${takerLabel(nw)})`);
+          } else {
+            const oa = round3(ow.amount || 0);
+            const na = round3(nw.amount || 0);
+            const ot = ow.takenBy || '';
+            const nt = nw.takenBy || '';
+            if (Math.abs(oa - na) > 0.0005 && ot === nt) {
+              wdParts.push(`Changed ${takerLabel(nw)} withdrawal (${fmtTk(oa)} → ${fmtTk(na)})`);
+            } else if (Math.abs(oa - na) > 0.0005 || ot !== nt) {
+              wdParts.push(`Changed withdrawal ${fmtTk(oa)} (${takerLabel(ow)}) → ${fmtTk(na)} (${takerLabel(nw)})`);
+            }
+          }
+        });
+        oldWd.forEach((ow) => {
+          if (!newById.has(ow.id)) {
+            wdParts.push(`Deleted ${fmtTk(ow.amount)} withdrawal (${takerLabel(ow)})`);
+          }
+        });
+      } else {
+        wdParts.push(oldWd.length
+          ? `Changed from ${oldWd.map((w) => `${fmtTk(w.amount)} (${takerLabel(w)})`).join(', ')} → ${newWd.map((w) => `${fmtTk(w.amount)} (${takerLabel(w)})`).join(', ')}`
+          : `Added ${newWd.map((w) => `${fmtTk(w.amount)} (${takerLabel(w)})`).join(', ')}`);
+      }
+      if (wdParts.length) changes.push(`Withdrawals: ${wdParts.join(', ')}`);
     }
     return changes;
   }
@@ -457,7 +533,6 @@
       return askConfirm({ title: `Different figures for ${fmtDate(date)}`, message: `${lines}. “Keep mine” overwrites theirs. Cancel keeps theirs.`, confirmLabel: 'Keep mine' });
     }
   };
-  if (window.HLCloud) window.HLCloud.attach(cloudAdapter);
 
   function saveState(skipCloud = false) {
     if (storageLoadError) {
@@ -466,9 +541,8 @@
       return false;
     }
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-      storageOK = true;
-      if (!skipCloud && window.HLCloud) window.HLCloud.notifyChanged();
+      storageOK = storageWrite(STORAGE_KEY, JSON.stringify(state));
+      if (storageOK && !skipCloud && window.HLCloud) window.HLCloud.notifyChanged();
     } catch (err) {
       storageOK = false;
       console.error(err);
@@ -477,6 +551,10 @@
     return storageOK;
   }
 
+  function storageEngineLabel() {
+    const info = window.HLStorage && window.HLStorage.getEngineInfo ? window.HLStorage.getEngineInfo() : null;
+    return info && info.idbAvailable ? 'IndexedDB · Offline ready' : 'Browser storage';
+  }
   function saveText() {
     if (storageLoadError) return 'Saved data needs recovery';
     if (!storageOK) return 'Not saved - download a backup';
@@ -487,24 +565,6 @@
     if (!storageLoadError) return false;
     showToast('Saved data could not be read. Download the original data and restore a valid backup before editing.', { error: true });
     return true;
-  }
-  function backupText() {
-    if (!state.lastBackup) return 'Last backup: never';
-    const days = Math.floor((Date.now() - new Date(state.lastBackup).getTime()) / 864e5);
-    return `Last backup: ${days <= 0 ? 'today' : days === 1 ? 'yesterday' : days + ' days ago'}`;
-  }
-  function shouldShowBackupWarning() {
-    const cloudOn = !!(window.HLCloud && window.HLCloud.isConnected());
-    if (cloudOn || countEntries() === 0) return false;
-    const days = state.lastBackup ? (Date.now() - new Date(state.lastBackup).getTime()) / 864e5 : Infinity;
-    return days >= BACKUP_REMINDER_DAYS;
-  }
-  function backupWarningText() {
-    if (state.lastBackup) {
-      const days = (Date.now() - new Date(state.lastBackup).getTime()) / 864e5;
-      if (days >= BACKUP_REMINDER_DAYS) return 'It’s been over a week since your last backup. Data lives only in this browser.';
-    }
-    return 'You haven’t downloaded a backup yet. Data lives only in this browser.';
   }
   function cloudStatusValClass(cls) {
     if (cls === 'error') return 'val-bad';
@@ -629,14 +689,14 @@
       t.balance = t.netPaid - t.cost;
       totalCost += t.cost;
       t.balance = round3(t.balance);
-      const b = round3(t.balance);
+      const b = round2(t.balance);
       if (b < 0) { owingCount++; owingTotal += -b; } else if (b > 0) { creditCount++; creditTotal += b; }
     }
     return {
       days, daily, memberTotals, totalMeals, totalDeposits, totalExtra, totalExpense, totalCashTaken, sharedCashTaken, totalCost: round3(totalCost), mealRate,
       balanceInHand: round3(totalDeposits - totalExpense - totalCashTaken),
       activeDays: daily.filter((d) => d.hasActivity).length,
-      owingCount, creditCount, owingTotal, creditTotal,
+      owingCount, creditCount, owingTotal: round2(owingTotal), creditTotal: round2(creditTotal),
       settledCount: state.members.length - owingCount - creditCount
     };
   }
@@ -644,10 +704,6 @@
   const countEntries = () => Object.values(state.periods).reduce((n, p) => n + Object.keys(p.entries || {}).length, 0);
 
   /* ---------------- Formatting ---------------- */
-  const round2 = (v) => {
-    const n = Math.round((Number(v) + Number.EPSILON) * 100) / 100;
-    return Math.abs(n) < 0.005 ? 0 : n;
-  };
   const MONEY_FMT_PLAIN = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
   const MONEY_FMT_FIXED = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const NUM_FMT = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 3 });
@@ -855,9 +911,6 @@
     if (cloudOnNow) {
       const pending = window.HLCloud.pendingCount();
       if (pending > 0 && (cloudStatus.cls === 'error' || cloudStatus.cls === 'offline')) alerts.push(`<div class="alert info">${icon('info')}<div class="grow"><b>${pending} change${pending === 1 ? '' : 's'} not in the cloud yet.</b> They’re safe on this device and will upload when the connection is back.</div><button class="btn btn-sm btn-quiet" data-action="supabase-sync">Sync now</button></div>`);
-    }
-    if (shouldShowBackupWarning()) {
-      alerts.push(`<div class="alert info">${icon('info')}<div class="grow">${esc(backupWarningText())}</div><button class="btn btn-sm btn-quiet" data-action="export-backup">${icon('download')}Download backup</button></div>`);
     }
     if (needsLateMealReminder()) {
       alerts.unshift(`<div class="alert bad" id="meal-reminder-alert">${icon('alert')}<div class="grow"><b>11 PM Meal Reminder:</b> Meals for today have not been added yet! Please record today's entry before midnight.</div><button class="btn btn-sm btn-quiet" data-action="add-today-meals">Record today</button></div>`);
@@ -1758,9 +1811,11 @@
 
   function cloudCardInnerHtml(cloudConnected) {
     const syncText = cloudConnected && cloudStatus.text ? cloudStatus.text : 'Connected';
+    const devName = cloudConnected ? (window.HLCloud.getConfig().deviceName || '') : '';
     return `<h2>Cloud sync</h2><p>Keeps the same mess data on every hostel mate’s phone. It works offline and syncs when you’re back online.</p>
       ${cloudConnected ? `
         <div class="setting-row setting-row-cloud-status"><div><strong>Status</strong><span class="val ${cloudStatusValClass(cloudStatus.cls)} js-cloud-status"><span class="js-cloud-status-text">${esc(syncText)}</span><span class="cloud-status-sep" aria-hidden="true"> · </span><span id="sb-connected-email">${esc(window.HLCloud.getConfig().email)}</span></span></div><button class="btn btn-quiet btn-sm" data-action="supabase-disconnect">${icon('unlink')}Disconnect</button></div>
+        <div class="setting-row"><div><strong>Your name (for notifications)</strong><span>Shown as “Done by …” in alerts, sync updates, and history.</span></div><form id="sb-name-form" class="setting-name-form"><input class="text-input" id="sb-connected-name" maxlength="32" value="${esc(devName)}" placeholder="Enter your name" autocomplete="off" aria-label="Your name for notifications" /><button class="btn btn-quiet btn-sm" type="submit">Save</button></form></div>
         <div class="setting-row"><div><strong>Manual sync</strong><span>Push/pull latest updates.</span></div><button class="btn btn-primary btn-sm" data-action="supabase-sync">${icon('sync')}Sync now</button></div>
       ` : `
         <form id="supabase-form" class="supabase-form">
@@ -1768,7 +1823,7 @@
           <div><label class="field-label" for="sb-key">Supabase Anon Key</label><input class="text-input" id="sb-key" placeholder="eyJhbGciOi..." autocomplete="off" required /></div>
           <div><label class="field-label" for="sb-email">Mess Email</label><input class="text-input" id="sb-email" type="email" placeholder="mess@hostel.com" autocomplete="username" required /></div>
           <div><label class="field-label" for="sb-pass">Mess Password</label><input class="text-input" id="sb-pass" type="password" placeholder="••••••••" autocomplete="current-password" required /></div>
-          <div><label class="field-label" for="sb-name">Your name (shown when figures clash)</label><input class="text-input" id="sb-name" maxlength="32" placeholder="Your name" autocomplete="off" /></div>
+          <div><label class="field-label" for="sb-name">Your name (shown in notifications &amp; sync)</label><input class="text-input" id="sb-name" maxlength="32" placeholder="e.g. Rahim" autocomplete="off" /></div>
           <button class="btn btn-primary btn-sm" type="submit" id="supabase-connect">${icon('link')}Connect &amp; Sync</button>
         </form>
       `}`;
@@ -1797,6 +1852,7 @@
           <div class="setting-row"><div><strong>Periods with records</strong></div><div class="val" id="ws-periods-count">${periods}</div></div>
           <div class="setting-row"><div><strong>Days with records</strong></div><div class="val" id="ws-days-count">${countEntries()}</div></div>
           <div class="setting-row"><div><strong>Last backup</strong></div><div class="val" id="ws-last-backup">${esc(backupLine)}</div></div>
+          <div class="setting-row"><div><strong>Device storage</strong></div><div class="val" id="ws-storage-engine">${esc(storageEngineLabel())}</div></div>
         </article>
         <article class="card" id="settings-push-card">${pushCard.html}</article>
         <article class="card settings-card-full"><h2>Your data</h2><p id="settings-data-desc">${cloudConnected ? 'Your data is also kept in the cloud. A backup file is an extra safety copy.' : 'Download a backup regularly. It’s the only copy outside this browser.'} Tap and hold (or right-click) Backup, Excel, or PDF buttons to share.</p>
@@ -1840,6 +1896,11 @@
         if (animate) pulseChangedNode(cloudCard);
       } else if (cloudConnected) {
         setTextChanged($('#sb-connected-email'), window.HLCloud.getConfig().email || '', animate);
+        const nameInput = $('#sb-connected-name');
+        if (nameInput && document.activeElement !== nameInput) {
+          const nextName = window.HLCloud.getConfig().deviceName || '';
+          if (nameInput.value !== nextName) nameInput.value = nextName;
+        }
       }
     }
 
@@ -1847,6 +1908,7 @@
     setTextChanged($('#ws-periods-count'), String(periods), animate);
     setTextChanged($('#ws-days-count'), String(countEntries()), animate);
     setTextChanged($('#ws-last-backup'), backupLine, animate);
+    setTextChanged($('#ws-storage-engine'), storageEngineLabel(), animate);
 
     const pushCardEl = $('#settings-push-card');
     const nextPush = pushCardState(cloudConnected);
@@ -2186,6 +2248,7 @@
 
   function setPeriod(key) {
     if (key === state.currentPeriod) return;
+    flushAllGridBaselines();
     state.currentPeriod = key;
     ensurePeriod(key);
     saveState(true);
@@ -2232,7 +2295,7 @@
       <div class="modal-body">
         <div class="entry-cols"><div class="entry-meals-col"><h3>Meals eaten</h3>${mealRows}</div>
         <div class="entry-deps-col"><h3>Member deposits (৳)</h3>${depRows}</div>
-        <div class="quick-fill"><div class="quick-fill-left"><button type="button" class="btn btn-quiet btn-sm" data-e="all1"><span class="quick-label-full">Everyone 1 meal</span><span class="quick-label-short">All 1 meal</span></button><button type="button" class="btn btn-quiet btn-sm" data-e="copy-prev" ${idx <= 0 ? 'disabled' : ''}><span class="quick-label-full">Same as yesterday</span><span class="quick-label-short">Copy yesterday</span></button></div><button type="button" class="btn btn-ghost btn-sm" data-e="clear-meals">Clear</button></div></div>
+        <div class="quick-fill"><div class="quick-fill-left"><button type="button" class="btn btn-quiet btn-sm" data-e="all1"><span class="quick-label-full">Everyone 1 meal</span><span class="quick-label-short">All 1 meal</span></button><button type="button" class="btn btn-quiet btn-sm" data-e="copy-prev" ${idx <= 0 ? 'disabled' : ''}><span class="quick-label-full">Same as yesterday</span><span class="quick-label-short">Copy yesterday</span></button></div></div></div>
         <div class="entry-shared"><div><h3>Extra deposit to shared pool (৳)</h3><div class="money-in"><i>৳</i><input class="e-in e-in-wide" data-f="extra" type="text" inputmode="decimal" autocomplete="off" placeholder="0" value="${e.extra || ''}" aria-label="Extra deposit" /></div></div>
         <div><h3>Kitchen expense today (৳)</h3><div class="money-in"><i>৳</i><input class="e-in e-in-wide" data-f="expense" type="text" inputmode="decimal" autocomplete="off" placeholder="0" value="${e.expense || ''}" aria-label="Kitchen expense" /></div></div></div>
         <section class="withdrawal-section" aria-labelledby="withdrawal-heading">
@@ -2467,7 +2530,13 @@
     if (commitEntry()) syncEntryToDate(date);
   }
 
-  entryForm.addEventListener('submit', (ev) => { ev.preventDefault(); if (!commitEntry()) return; closeDialogSmooth(entryDialog); showToast(`Saved ${fmtDate(entryDate, { weekday: 'short', day: 'numeric', month: 'short' })}.`); });
+  entryForm.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    if (!commitEntry()) return;
+    closeDialogSmooth(entryDialog);
+    const actor = localActorName();
+    showToast(`Saved ${fmtDate(entryDate, { weekday: 'short', day: 'numeric', month: 'short' })} · Done by ${actor}.`);
+  });
   entryForm.addEventListener('input', (ev) => {
     const i = ev.target.closest('input[data-f]');
     if (!i) return;
@@ -2530,10 +2599,6 @@
     }
     else if (act === 'all1') {
       entryForm.querySelectorAll('input[data-f="meal"]').forEach((i) => syncEntryValue(i, 1));
-      updateEntrySummary({ animate: true });
-    }
-    else if (act === 'clear-meals') {
-      entryForm.querySelectorAll('input[data-f="meal"]').forEach((i) => syncEntryValue(i, ''));
       updateEntrySummary({ animate: true });
     }
     else if (act === 'copy-prev' && idx > 0) {
@@ -3108,7 +3173,11 @@
           extraAction: { label: 'Download backup', icon: 'download', fn: exportBackup }
         });
         if (ok) {
-          if (cloudOn) window.HLCloud.disconnect();
+          if (cloudOn) {
+            if (window.HLPush) await window.HLPush.disable().catch(() => {});
+            window.HLCloud.disconnect();
+          }
+          pushStatus = null;
           gridEditBaselines = Object.create(null);
           clearHistory();
           storageLoadError = false; rawSavedData = null; state = initialState(); ensurePeriod(state.currentPeriod); saveState();
@@ -3193,6 +3262,13 @@
       } finally {
         if (btn && btn.isConnected) { btn.disabled = false; btn.innerHTML = `${icon('link')}Connect &amp; Sync`; }
       }
+    } else if (ev.target && ev.target.id === 'sb-name-form') {
+      ev.preventDefault();
+      const input = $('#sb-connected-name', ev.target);
+      if (!input || !window.HLCloud || !window.HLCloud.setDeviceName) return;
+      const savedName = window.HLCloud.setDeviceName(input.value);
+      input.value = savedName;
+      showToast(savedName ? `Notification name saved: ${savedName}.` : 'Notification name cleared.');
     }
   });
 
@@ -3264,7 +3340,8 @@
     clearTimeout(gridToastTimer);
     gridToastTimer = setTimeout(() => {
       flushGridBaseline(editedDate);
-      showToast(`Saved ${fmtDate(editedDate, { weekday: 'short', day: 'numeric', month: 'short' })}.`);
+      const actor = localActorName();
+      showToast(`Saved ${fmtDate(editedDate, { weekday: 'short', day: 'numeric', month: 'short' })} · Done by ${actor}.`);
     }, 1200);
   });
   root.addEventListener('mouseover', (ev) => {
@@ -3277,6 +3354,14 @@
       if (d && !gridEditBaselines[d]) gridEditBaselines[d] = snapshotEntry(getEntry(d));
       ev.target.select();
     }
+  });
+  root.addEventListener('focusout', (ev) => {
+    if (!ev.target.matches('input.cell')) return;
+    const d = ev.target.dataset.date;
+    if (!d || !gridEditBaselines[d]) return;
+    const next = ev.relatedTarget;
+    if (next && next.matches && next.matches('input.cell') && next.dataset.date === d) return;
+    flushGridBaseline(d);
   });
   root.addEventListener('keydown', (ev) => {
     const inReadout = ev.target.closest('#chart-readout');
@@ -3412,10 +3497,6 @@
   window.hlToast = showToast;
 
   /* ---------------- Start ---------------- */
-  renderCurrentPage();
-
-  requestAnimationFrame(() => requestAnimationFrame(() => document.documentElement.classList.remove('ui-boot')));
-
   function handleDeepLinkSearch(searchStr) {
     if (!searchStr) return;
     try {
@@ -3426,9 +3507,6 @@
       if (pg || q.has('add')) history.replaceState(null, '', location.pathname);
     } catch (e) { /* ignore */ }
   }
-
-  /* App shortcuts (long-press the home-screen icon) and notification click deep links: ?add=1 and ?page=history */
-  if (location.search) handleDeepLinkSearch(location.search);
 
   function drainPushNotificationHistory() {
     if (typeof indexedDB === 'undefined') return;
@@ -3505,27 +3583,73 @@
     }
   }
 
+  function applyExternalStateRaw(rawVal) {
+    if (!rawVal) return;
+    try {
+      const next = normalizeState(JSON.parse(rawVal));
+      if (JSON.stringify(next) === JSON.stringify(state)) return;
+      state = next;
+      ensurePeriod(state.currentPeriod);
+      renderCurrentPage();
+      showToast('Updated from another open window.');
+    } catch (err) { console.warn('Could not sync from other tab', err); }
+  }
+
   /* Defer non-critical persistence check, storage permission, and cross-tab listener off the boot path. */
   const scheduleIdle = window.requestIdleCallback
     ? (fn) => requestIdleCallback(fn, { timeout: 2000 })
     : (fn) => setTimeout(fn, 200);
-  scheduleIdle(() => {
-    saveState(true);
-    drainPushNotificationHistory();
-    checkMealReminder();
-    setInterval(checkMealReminder, 60000);
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') drainPushNotificationHistory();
+
+  async function boot() {
+    try {
+      if (window.HLStorage && window.HLStorage.ready) {
+        await window.HLStorage.ready();
+      }
+    } catch (e) { /* fall back to synchronous localStorage cache */ }
+
+    state = loadState();
+    ensurePeriod(state.currentPeriod);
+    historyLog = loadHistory();
+
+    if (window.HLCloud) window.HLCloud.attach(cloudAdapter);
+
+    renderCurrentPage();
+    requestAnimationFrame(() => requestAnimationFrame(() => document.documentElement.classList.remove('ui-boot')));
+
+    /* App shortcuts (long-press the home-screen icon) and notification click deep links: ?add=1 and ?page=history */
+    if (location.search) handleDeepLinkSearch(location.search);
+
+    scheduleIdle(() => {
+      saveState(true);
+      drainPushNotificationHistory();
+      checkMealReminder();
+      setInterval(checkMealReminder, 60000);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') drainPushNotificationHistory();
+      });
+      try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) { /* ignore */ }
+      if (window.HLStorage && window.HLStorage.onExternalChange) {
+        window.HLStorage.onExternalChange((key, rawVal) => {
+          if (key === STORAGE_KEY && rawVal) {
+            applyExternalStateRaw(rawVal);
+          } else if (key === HISTORY_KEY) {
+            historyLog = loadHistory();
+            if (activePage === 'history') renderCurrentPage();
+          } else if ((key === 'hostelLedgerCloud_v1' || key === 'hostelLedgerCloud_base_v2') && window.HLCloud && window.HLCloud.reloadFromStorage) {
+            window.HLCloud.reloadFromStorage();
+            if (activePage === 'settings') renderCurrentPage();
+          }
+        });
+      }
+      window.addEventListener('storage', (ev) => {
+        if (ev.key === STORAGE_KEY && ev.newValue) applyExternalStateRaw(ev.newValue);
+        else if (ev.key === HISTORY_KEY) {
+          historyLog = loadHistory();
+          if (activePage === 'history') renderCurrentPage();
+        }
+      });
     });
-    try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) { /* ignore */ }
-    window.addEventListener('storage', (ev) => {
-      if (ev.key !== STORAGE_KEY || !ev.newValue) return;
-      try {
-        state = normalizeState(JSON.parse(ev.newValue));
-        ensurePeriod(state.currentPeriod);
-        renderCurrentPage();
-        showToast('Updated from another open window.');
-      } catch (err) { console.warn('Could not sync from other tab', err); }
-    });
-  });
+  }
+
+  boot();
 })();

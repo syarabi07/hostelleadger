@@ -3,8 +3,19 @@
   if (!/^https?:$/.test(location.protocol)) return;
   const KEY = 'hostelLedgerInstallDismissed', DAY = 864e5;
   const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-  const dismissedRecently = () => { try { return Date.now() - Number(localStorage.getItem(KEY) || 0) < 14 * DAY; } catch (e) { return false; } };
-  const dismiss = () => { try { localStorage.setItem(KEY, String(Date.now())); } catch (e) { /* ignore */ } };
+  const dismissedRecently = () => {
+    try {
+      const raw = window.HLStorage ? window.HLStorage.getItem(KEY) : localStorage.getItem(KEY);
+      return Date.now() - Number(raw || 0) < 14 * DAY;
+    } catch (e) { return false; }
+  };
+  const dismiss = () => {
+    try {
+      const ts = String(Date.now());
+      if (window.HLStorage) window.HLStorage.setItem(KEY, ts);
+      else localStorage.setItem(KEY, ts);
+    } catch (e) { /* ignore */ }
+  };
 
   function closePrompt() {
     const old = document.querySelector('.pwa-card');

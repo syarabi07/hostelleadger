@@ -1,8 +1,8 @@
 /* Hostel Ledger service worker.
    Bump VERSION whenever you change any file so installed copies update. */
-const VERSION = 'v84';
+const VERSION = 'v88';
 const CACHE = 'hostel-ledger-' + VERSION;
-const SHELL = ['./', 'index.html', 'styles.css', 'theme.js', 'cloud.js', 'push.js', 'app.js', 'xlsx-io.js', 'pdf-export.js', 'pwa.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png'];
+const SHELL = ['./', 'index.html', 'styles.css', 'theme.js', 'storage.js', 'cloud.js', 'push.js', 'app.js', 'xlsx-io.js', 'pdf-export.js', 'pwa.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png'];
 const NAV_TIMEOUT = 3500; /* on a slow or flaky connection, open the saved copy instead of waiting */
 
 const isHtmlResponse = (res) => (res.headers.get('content-type') || '').toLowerCase().includes('text/html');
@@ -39,25 +39,27 @@ self.addEventListener('fetch', (e) => {
   const req = e.request;
   const url = new URL(req.url);
   if (req.method !== 'GET' || url.origin !== location.origin) return;
-  if (url.pathname.startsWith('/_aistudio') || url.pathname.startsWith('/__aistudio')) return;
+  if (url.pathname.startsWith('/_aistudio') || url.pathname.startsWith('/__aistudio') || url.searchParams.has('__aistudio_auth_token')) return;
 
   /* Page loads: network first so updates show up; saved copy if offline or slow. */
   if (req.mode === 'navigate') {
     e.respondWith((async () => {
       const cache = await caches.open(CACHE);
+      const cachedFallback = (await cache.match('index.html')) || (await cache.match('./'));
+      const netFetch = fetch(new Request(req.url, { cache: 'no-cache', credentials: 'same-origin' }));
       try {
-        const netReq = new Request(req.url, { cache: 'no-cache', credentials: 'same-origin' });
-        const res = await Promise.race([
-          fetch(netReq),
-          new Promise((_, reject) => setTimeout(() => reject(new Error('slow')), NAV_TIMEOUT))
-        ]);
+        const res = cachedFallback
+          ? await Promise.race([
+              netFetch,
+              new Promise((_, reject) => setTimeout(() => reject(new Error('slow')), NAV_TIMEOUT))
+            ])
+          : await netFetch;
         if (res.ok && isHtmlResponse(res)) {
-          const copy = res.clone();
-          cache.put('index.html', copy);
+          cache.put('index.html', res.clone());
         }
         return res;
       } catch (err) {
-        return (await cache.match('index.html')) || (await cache.match('./')) || Response.error();
+        return cachedFallback || Response.error();
       }
     })());
     return;
@@ -144,14 +146,26 @@ self.addEventListener('push', (e) => {
     date: payload.date ? String(payload.date) : null,
     source: 'push'
   };
+  const actor = String(payload.actor || '').trim();
+  const isSyncPush = String(payload.tag || '').startsWith('hl-sync') || historyItem.category === 'entry' || historyItem.category === 'member' || historyItem.category === 'sync';
+  let notifTitle = String(payload.title || 'Hostel Ledger');
+  let notifBody = String(payload.body || '');
+  if (isSyncPush && actor) {
+    if (!notifTitle.toLowerCase().includes(actor.toLowerCase())) {
+      notifTitle = `Updated by ${actor} · ${notifTitle}`;
+    }
+    if (notifBody && !notifBody.toLowerCase().includes(actor.toLowerCase()) && !/^(done by|updated by)\b/i.test(notifBody)) {
+      notifBody = `Done by ${actor}: ${notifBody}`;
+    }
+  }
   e.waitUntil((async () => {
     await savePushHistoryItem(historyItem);
     const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     clients.forEach((client) => {
       try { client.postMessage({ type: 'HL_PUSH_RECEIVED', item: historyItem }); } catch (err) { /* ignore */ }
     });
-    await self.registration.showNotification(String(payload.title || 'Hostel Ledger'), {
-      body: String(payload.body || ''),
+    await self.registration.showNotification(notifTitle, {
+      body: notifBody,
       icon: 'icons/icon-192.png',
       badge: 'icons/icon-192.png',
       tag: String(payload.tag || 'hl-general'),

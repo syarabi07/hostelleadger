@@ -405,6 +405,9 @@ html[data-theme=dark] .avatar.t3{color:#c9a6f2;background:#261a36}
 #sb-connected-email{min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-word}
 .setting-row>.btn,.setting-row>.select{flex:none;min-width:160px;width:auto}
 .setting-row.setting-row-switch{flex-wrap:nowrap;align-items:center;gap:12px}
+.setting-name-form{display:flex;align-items:center;gap:8px;flex:0 1 320px;min-width:220px}
+.setting-name-form .text-input{flex:1 1 auto;min-width:0;min-height:38px;padding:7px 10px}
+.setting-name-form .btn{flex:none}
 .select{min-height:38px;padding:0 10px;border:1px solid var(--line-2);border-radius:var(--radius);color:var(--ink);background:var(--paper);transition:border-color .2s}
 .select:hover{border-color:var(--ink)}
 .callout{margin-top:12px;padding:12px 14px;border:1px solid var(--line);border-radius:var(--radius);color:var(--muted);background:var(--subtle);font-size:13.5px;overflow-wrap:anywhere}
@@ -468,11 +471,9 @@ html[data-theme=dark] .avatar.t3{color:#c9a6f2;background:#261a36}
 .money-in .e-in:focus{border:0!important;outline:0!important;box-shadow:none!important;background:transparent!important}
 .entry-shared{display:grid;grid-template-columns:1fr 1fr;gap:24px}
 .entry-shared .money-in .e-in-wide{width:100%}
-.quick-fill{grid-column:1 / -1;display:flex;flex-wrap:nowrap;align-items:center;justify-content:space-between;gap:12px;margin:10px 0 2px}
+.quick-fill{grid-column:1 / -1;display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:10px 0 2px}
 .quick-fill-left{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
 .quick-fill .btn{padding:0 10px}
-.quick-fill [data-e="clear-meals"]{margin-left:auto;flex:0 0 auto;padding:0 6px;color:var(--muted);transition:color .2s var(--ease),transform .12s var(--ease)}
-.quick-fill [data-e="clear-meals"]:hover{background:transparent;color:var(--red)}
 .quick-label-short,.label-short{display:none}
 .withdrawal-section{margin-top:16px;padding-top:14px;border-top:1px solid var(--line)}
 .withdrawal-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
@@ -623,6 +624,7 @@ html[data-theme=dark] .toast.error{color:#fff;background:#b91c34}
   .setting-row-cloud-status>div:first-child{flex:1 1 100%;width:100%;min-width:0}
   .setting-row.setting-row-switch{flex-wrap:nowrap;align-items:center;gap:12px}
   .setting-row>.btn,.setting-row>.select,.seg{width:100%;min-width:0}
+  .setting-name-form{width:100%;flex:1 1 100%;min-width:0}
   .setting-row>.val{white-space:normal;overflow-wrap:anywhere;text-align:right}
   .seg button{flex:1 1 0;min-width:0;padding:4px 8px}
   .stmt thead{display:none}
@@ -653,7 +655,7 @@ html[data-theme=dark] .toast.error{color:#fff;background:#b91c34}
   .e-in{height:44px}
   .entry-cols,.entry-shared{grid-template-columns:1fr;gap:12px}
   .entry-meals-col{order:1}
-  .quick-fill{order:2;display:grid;grid-template-columns:minmax(0,.95fr) minmax(0,1.2fr) auto;align-items:center;gap:6px;margin:2px 0 0}
+  .quick-fill{order:2;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:center;gap:6px;margin:2px 0 0}
   .entry-deps-col{order:3}
   .quick-fill-left{display:contents}
   .quick-fill .btn{min-width:0;padding-inline:7px;font-size:12px;white-space:nowrap}

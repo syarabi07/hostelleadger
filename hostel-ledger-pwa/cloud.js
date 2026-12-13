@@ -17,11 +17,25 @@
 
   const blankCfg = () => ({ url: '', anonKey: '', email: '', accessToken: '', refreshToken: '', tokenExpiresAt: 0, lastPull: EPOCH, lastSyncAt: 0, firstSyncDone: false, deviceName: '' });
   const blankBase = () => ({ members: {}, entries: {}, ver: {} });
-  const read = (k, fallback) => { try { const raw = localStorage.getItem(k); return raw ? Object.assign(fallback(), JSON.parse(raw)) : fallback(); } catch (e) { return fallback(); } };
-  const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* storage full or blocked: sync still works in memory */ } };
+  const readRaw = (k) => (window.HLStorage ? window.HLStorage.getItem(k) : localStorage.getItem(k));
+  const writeRaw = (k, s) => {
+    if (window.HLStorage) window.HLStorage.setItem(k, s);
+    else localStorage.setItem(k, s);
+  };
+  const removeRaw = (k) => {
+    if (window.HLStorage) window.HLStorage.removeItem(k);
+    else localStorage.removeItem(k);
+  };
+  const read = (k, fallback) => { try { const raw = readRaw(k); return raw ? Object.assign(fallback(), JSON.parse(raw)) : fallback(); } catch (e) { return fallback(); } };
+  const write = (k, v) => { try { writeRaw(k, JSON.stringify(v)); } catch (e) { /* storage full or blocked: sync still works in memory */ } };
 
   let config = read(CFG_KEY, blankCfg);
   let base = read(BASE_KEY, blankBase);
+  function reloadFromStorage() {
+    if (current) return;
+    config = read(CFG_KEY, blankCfg);
+    base = read(BASE_KEY, blankBase);
+  }
   let adapter = null;
   let syncTimer = null;
   let statusTimer = null;
@@ -209,7 +223,7 @@
     clearTimeout(syncTimer); clearTimeout(statusTimer); syncTimer = statusTimer = null;
     closeRealtime();
     config = blankCfg(); base = blankBase();
-    try { localStorage.removeItem(CFG_KEY); localStorage.removeItem(BASE_KEY); localStorage.removeItem(PREMERGE_KEY); } catch (e) { /* ignore */ }
+    try { removeRaw(CFG_KEY); removeRaw(BASE_KEY); removeRaw(PREMERGE_KEY); } catch (e) { /* ignore */ }
     setStatus('Saved on this device', 'offline');
   }
 
@@ -460,66 +474,116 @@
 
   function fmtVal(n) {
     const v = Math.round((Number(n) || 0) * 1000) / 1000;
-    return String(v);
+    return v.toLocaleString('en-IN', { maximumFractionDigits: 3 });
   }
 
   function fmtTk(n) {
     const v = Math.round((Number(n) || 0) * 100) / 100;
-    return '৳' + v.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+    const abs = Math.abs(v).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+    return (v < -0.005 ? '−৳' : '৳') + abs;
+  }
+
+  function mealWord(n) {
+    const v = Math.round((Number(n) || 0) * 1000) / 1000;
+    return fmtVal(v) + (Math.abs(v - 1) < 0.0005 ? ' meal' : ' meals');
   }
 
   function describeDayDiff(date, oldData, newData, members, baseMembers) {
     const label = shortDateLabel(date);
-    if (!newData) return { label, details: ['Cleared all entries for ' + label] };
     const oldD = oldData || {};
+    const newD = newData || {};
     const nm = nameLookup(members, baseMembers);
     const details = [];
+    const round3 = (n) => Math.round((Number(n) + Number.EPSILON) * 1000) / 1000;
 
-    const oldMeals = oldD.meals || {}, newMeals = newData.meals || {};
+    const oldMeals = oldD.meals || {}, newMeals = newD.meals || {};
     const mealParts = [];
     new Set(Object.keys(oldMeals).concat(Object.keys(newMeals))).forEach((id) => {
-      const ov = Number(oldMeals[id]) || 0;
-      const nv = Number(newMeals[id]) || 0;
-      if (Math.abs(ov - nv) > 0.0005) {
-        mealParts.push(ov === 0 ? nm(id) + ' ' + fmtVal(nv) : nm(id) + ' ' + fmtVal(ov) + '→' + fmtVal(nv));
-      }
+      const ov = round3(oldMeals[id] || 0);
+      const nv = round3(newMeals[id] || 0);
+      if (Math.abs(ov - nv) <= 0.0005) return;
+      const whoName = nm(id);
+      if (ov === 0) mealParts.push('Added ' + mealWord(nv) + ' for ' + whoName);
+      else if (nv === 0) mealParts.push('Deleted ' + mealWord(ov) + ' for ' + whoName);
+      else if (nv > ov) mealParts.push('Added +' + mealWord(round3(nv - ov)) + ' for ' + whoName + ' (' + fmtVal(ov) + ' → ' + fmtVal(nv) + ')');
+      else mealParts.push('Removed −' + mealWord(round3(ov - nv)) + ' for ' + whoName + ' (' + fmtVal(ov) + ' → ' + fmtVal(nv) + ')');
     });
     if (mealParts.length) details.push('Meals: ' + mealParts.join(', '));
 
-    const oldDeps = oldD.deposits || {}, newDeps = newData.deposits || {};
+    const oldDeps = oldD.deposits || {}, newDeps = newD.deposits || {};
     const depParts = [];
     new Set(Object.keys(oldDeps).concat(Object.keys(newDeps))).forEach((id) => {
-      const ov = Number(oldDeps[id]) || 0;
-      const nv = Number(newDeps[id]) || 0;
-      if (Math.abs(ov - nv) > 0.0005) {
-        depParts.push(ov === 0 ? nm(id) + ' ' + fmtTk(nv) : nm(id) + ' ' + fmtTk(ov) + '→' + fmtTk(nv));
-      }
+      const ov = round3(oldDeps[id] || 0);
+      const nv = round3(newDeps[id] || 0);
+      if (Math.abs(ov - nv) <= 0.0005) return;
+      const whoName = nm(id);
+      if (ov === 0) depParts.push('Added ' + fmtTk(nv) + ' deposit for ' + whoName);
+      else if (nv === 0) depParts.push('Deleted ' + fmtTk(ov) + ' deposit for ' + whoName);
+      else if (nv > ov) depParts.push('Added +' + fmtTk(round3(nv - ov)) + ' deposit for ' + whoName + ' (' + fmtTk(ov) + ' → ' + fmtTk(nv) + ')');
+      else depParts.push('Removed −' + fmtTk(round3(ov - nv)) + ' deposit for ' + whoName + ' (' + fmtTk(ov) + ' → ' + fmtTk(nv) + ')');
     });
     if (depParts.length) details.push('Deposits: ' + depParts.join(', '));
 
-    const oldExtra = Number(oldD.extra) || 0, newExtra = Number(newData.extra) || 0;
+    const oldExtra = round3(oldD.extra || 0), newExtra = round3(newD.extra || 0);
     if (Math.abs(oldExtra - newExtra) > 0.0005) {
-      details.push('Extra pool: ' + (oldExtra ? fmtTk(oldExtra) + '→' : '') + fmtTk(newExtra));
+      if (oldExtra === 0) details.push('Extra pool: Added ' + fmtTk(newExtra));
+      else if (newExtra === 0) details.push('Extra pool: Deleted ' + fmtTk(oldExtra));
+      else if (newExtra > oldExtra) details.push('Extra pool: Added +' + fmtTk(round3(newExtra - oldExtra)) + ' (' + fmtTk(oldExtra) + ' → ' + fmtTk(newExtra) + ')');
+      else details.push('Extra pool: Removed −' + fmtTk(round3(oldExtra - newExtra)) + ' (' + fmtTk(oldExtra) + ' → ' + fmtTk(newExtra) + ')');
     }
 
-    const oldExp = Number(oldD.expense) || 0, newExp = Number(newData.expense) || 0;
+    const oldExp = round3(oldD.expense || 0), newExp = round3(newD.expense || 0);
     if (Math.abs(oldExp - newExp) > 0.0005) {
-      details.push('Expense: ' + (oldExp ? fmtTk(oldExp) + '→' : '') + fmtTk(newExp));
+      if (oldExp === 0) details.push('Kitchen expense: Added ' + fmtTk(newExp));
+      else if (newExp === 0) details.push('Kitchen expense: Deleted ' + fmtTk(oldExp));
+      else if (newExp > oldExp) details.push('Kitchen expense: Added +' + fmtTk(round3(newExp - oldExp)) + ' (' + fmtTk(oldExp) + ' → ' + fmtTk(newExp) + ')');
+      else details.push('Kitchen expense: Removed −' + fmtTk(round3(oldExp - newExp)) + ' (' + fmtTk(oldExp) + ' → ' + fmtTk(newExp) + ')');
     }
 
+    const takerLabel = (w) => (w && w.takenBy ? nm(w.takenBy) : 'Shared / other');
     const oldW = Array.isArray(oldD.withdrawals) ? oldD.withdrawals : [];
-    const newW = Array.isArray(newData.withdrawals) ? newData.withdrawals : [];
+    const newW = Array.isArray(newD.withdrawals) ? newD.withdrawals : [];
     if (sj(oldW) !== sj(newW)) {
-      if (newW.length === 0) {
-        const oldSum = oldW.reduce((s, w) => s + (Number(w.amount) || 0), 0);
-        details.push('Withdrawals cleared' + (oldSum ? ' (was ' + fmtTk(oldSum) + ')' : ''));
+      const wdParts = [];
+      const oldById = new Map(oldW.filter((w) => w && w.id).map((w) => [w.id, w]));
+      const newById = new Map(newW.filter((w) => w && w.id).map((w) => [w.id, w]));
+      if (oldW.length > 0 && newW.length === 0) {
+        if (oldW.length === 1) {
+          wdParts.push('Deleted ' + fmtTk(oldW[0].amount) + ' withdrawal (' + takerLabel(oldW[0]) + ')');
+        } else {
+          wdParts.push('Deleted ' + oldW.length + ' withdrawals (' + oldW.map((w) => fmtTk(w.amount) + ' ' + takerLabel(w)).join(', ') + ')');
+        }
+      } else if (oldById.size === oldW.length && newById.size === newW.length) {
+        newW.forEach((nw) => {
+          const ow = oldById.get(nw.id);
+          if (!ow) {
+            wdParts.push('Added ' + fmtTk(nw.amount) + ' withdrawal (' + takerLabel(nw) + ')');
+          } else {
+            const oa = round3(ow.amount || 0);
+            const na = round3(nw.amount || 0);
+            const ot = ow.takenBy || '';
+            const nt = nw.takenBy || '';
+            if (Math.abs(oa - na) > 0.0005 && ot === nt) {
+              wdParts.push('Changed ' + takerLabel(nw) + ' withdrawal (' + fmtTk(oa) + ' → ' + fmtTk(na) + ')');
+            } else if (Math.abs(oa - na) > 0.0005 || ot !== nt) {
+              wdParts.push('Changed withdrawal ' + fmtTk(oa) + ' (' + takerLabel(ow) + ') → ' + fmtTk(na) + ' (' + takerLabel(nw) + ')');
+            }
+          }
+        });
+        oldW.forEach((ow) => {
+          if (!newById.has(ow.id)) {
+            wdParts.push('Deleted ' + fmtTk(ow.amount) + ' withdrawal (' + takerLabel(ow) + ')');
+          }
+        });
       } else {
-        const wDesc = newW.map((w) => fmtTk(w.amount) + ' (' + (w.takenBy ? nm(w.takenBy) : 'Shared') + ')').join(', ');
-        details.push('Withdrawals: ' + wDesc);
+        wdParts.push(oldW.length
+          ? 'Changed from ' + oldW.map((w) => fmtTk(w.amount) + ' (' + takerLabel(w) + ')').join(', ') + ' → ' + newW.map((w) => fmtTk(w.amount) + ' (' + takerLabel(w) + ')').join(', ')
+          : 'Added ' + newW.map((w) => fmtTk(w.amount) + ' (' + takerLabel(w) + ')').join(', '));
       }
+      if (wdParts.length) details.push('Withdrawals: ' + wdParts.join(', '));
     }
 
-    if (!details.length) details.push('Updated ' + label);
+    if (!details.length) details.push(!newData ? 'Cleared all entries for ' + label : 'Updated ' + label);
     return { label, details };
   }
 
@@ -614,7 +678,7 @@
         if (byId.delete(r.id)) {
           changed = true; membersChanged++; noteWho(r);
           if (prev) {
-            memberNotes.push(prev.name + ' removed');
+            memberNotes.push('Removed member ' + prev.name);
             if (!first) historyItems.push({
               id: 'cloud:member:del:' + r.id + ':' + (r.updated_at || ''),
               ts: parseTs(r.updated_at) || Date.now(),
@@ -630,15 +694,15 @@
       } else if (!prev || prev.name !== r.name) {
         byId.set(r.id, { id: r.id, name: r.name });
         changed = true; membersChanged++; noteWho(r);
-        const msg = prev ? prev.name + ' renamed to ' + r.name : r.name + ' added';
+        const msg = prev ? 'Renamed member ' + prev.name + ' → ' + r.name : 'Added member ' + r.name;
         memberNotes.push(msg);
         if (!first) historyItems.push({
           id: 'cloud:member:' + r.id + ':' + (r.updated_at || ''),
           ts: parseTs(r.updated_at) || Date.now(),
           actor: r.updated_by || 'Hostel mate',
           category: 'member',
-          title: prev ? 'Renamed member ' + prev.name + ' → ' + r.name : 'Added member ' + r.name,
-          details: [msg],
+          title: msg,
+          details: [prev ? 'Previous name: ' + prev.name : 'Joined the mess ledger'],
           date: null,
           source: 'cloud'
         });
@@ -660,7 +724,7 @@
           if (!next.periods[r.period].entries) next.periods[r.period].entries = {};
           next.periods[r.period].entries[r.date] = m; merged++; changed = true; noteWho(r);
           const diff = describeDayDiff(r.date, ldat, m, next.members, base.members);
-          entryNotes.push(diff.label + ' (' + diff.details.join(', ') + ')');
+          entryNotes.push(diff.label + ' — ' + diff.details.join(' · '));
           historyItems.push({
             id: 'cloud:entry:' + key + ':v' + (r.version || r.updated_at || ''),
             ts: parseTs(r.updated_at) || Date.now(),
@@ -682,7 +746,8 @@
           deleted++; noteWho(r);
           if (!first) {
             const diff = describeDayDiff(r.date, prevDay, null, next.members, base.members);
-            entryNotes.push(diff.details[0]);
+            const hasFieldDiffs = !(diff.details.length === 1 && diff.details[0].indexOf('Cleared all entries') === 0);
+            entryNotes.push(hasFieldDiffs ? ('Cleared ' + diff.label + ' — ' + diff.details.join(' · ')) : diff.details[0]);
             historyItems.push({
               id: 'cloud:entry:del:' + key + ':v' + (r.version || r.updated_at || ''),
               ts: parseTs(r.updated_at) || Date.now(),
@@ -711,7 +776,7 @@
         if (wasExisting) { if (!first) { updated++; noteWho(r); } } else { added++; if (!first) noteWho(r); }
         if (!first) {
           const diff = describeDayDiff(r.date, localDay, put, next.members, base.members);
-          entryNotes.push(diff.label + ': ' + diff.details.join(', '));
+          entryNotes.push(diff.label + ' — ' + diff.details.join(' · '));
           historyItems.push({
             id: 'cloud:entry:' + key + ':v' + (r.version || r.updated_at || ''),
             ts: parseTs(r.updated_at) || Date.now(),
@@ -805,21 +870,27 @@
     if (deletes > 0 && !allowMassDelete && !Object.keys(cur.entries).length && baseDays > 3) throw fail('PAUSED', 'Sync paused: this device has no days but the cloud has ' + baseDays);
 
     /* Capture human-readable diff details before mutating base */
-    const pushDetails = [];
+    const pushLines = [];
+    const singleDayDetails = [];
     let pushDate = null;
     mUp.forEach((m) => {
       const prevName = base.members[m.id];
-      if (m.deleted) pushDetails.push('Removed member ' + (prevName || m.name));
-      else if (prevName) pushDetails.push('Renamed ' + prevName + ' → ' + m.name);
-      else pushDetails.push('Added member ' + m.name);
+      if (m.deleted) pushLines.push('Removed member ' + (prevName || m.name));
+      else if (prevName) pushLines.push('Renamed member ' + prevName + ' → ' + m.name);
+      else pushLines.push('Added member ' + m.name);
     });
     eUp.forEach((x) => {
       const k = x.period + '::' + x.date;
       const prevData = base.entries[k] ? JSON.parse(base.entries[k]) : null;
       const diff = describeDayDiff(x.date, prevData, x.deleted ? null : x.data, st.members, base.members);
       if (!pushDate) pushDate = x.date;
-      if (x.deleted) pushDetails.push(diff.details[0]);
-      else pushDetails.push(diff.label + ': ' + diff.details.join(', '));
+      if (eUp.length === 1 && mUp.length === 0) diff.details.forEach((d) => singleDayDetails.push(d));
+      const hasFieldDiffs = !(diff.details.length === 1 && diff.details[0].indexOf('Cleared all entries') === 0);
+      if (x.deleted) {
+        pushLines.push(hasFieldDiffs ? ('Cleared ' + diff.label + ' — ' + diff.details.join(' · ')) : diff.details[0]);
+      } else {
+        pushLines.push(diff.label + ' — ' + diff.details.join(' · '));
+      }
     });
 
     let pushedMembers = 0, pushedDays = 0;
@@ -845,9 +916,10 @@
     }
     if (conflicts.length && retry < 2 && (await resolveConflicts(conflicts)) > 0) return push(retry + 1);
     allowMassDelete = false;
-    const pushSummary = pushDetails.length
-      ? (pushDetails.length <= 2 ? pushDetails.join(' · ') : pushDetails.slice(0, 2).join(' · ') + ' (+' + (pushDetails.length - 2) + ' more)')
+    const pushSummary = pushLines.length
+      ? (pushLines.length <= 2 ? pushLines.join(' · ') : pushLines.slice(0, 2).join(' · ') + ' (+' + (pushLines.length - 2) + ' more)')
       : '';
+    const pushDetails = singleDayDetails.length ? singleDayDetails : pushLines;
     return { pushedMembers, pushedDays, pushSummary, pushDetails, pushDate, pushCategory: pushedDays > 0 ? 'entry' : 'member' };
   }
 
@@ -868,7 +940,7 @@
     if (r.entryNotes && r.entryNotes.length) details.push(r.entryNotes.slice(0, 2).join(' · ') + (r.entryNotes.length > 2 ? ' (+' + (r.entryNotes.length - 2) + ' more)' : ''));
     const whoLabel = r.who && r.who.length ? r.who.join(', ') : '';
     if (details.length) {
-      return (whoLabel ? whoLabel + ' updated: ' : 'Cloud update: ') + details.join(' · ');
+      return (whoLabel ? 'Done by ' + whoLabel + ': ' : 'Cloud update: ') + details.join(' · ');
     }
     const parts = [];
     if (r.added) parts.push(r.added + ' day' + (r.added === 1 ? '' : 's') + ' added');
@@ -876,8 +948,8 @@
     if (r.deleted) parts.push(r.deleted + ' day' + (r.deleted === 1 ? '' : 's') + ' deleted');
     if (r.merged) parts.push(r.merged + ' day' + (r.merged === 1 ? '' : 's') + ' merged with your edits');
     else if (r.membersChanged) parts.push('members updated');
-    const from = whoLabel ? ' from ' + whoLabel : '';
-    return parts.length ? 'Cloud update' + from + ': ' + parts.join(', ') : 'Updated from cloud';
+    const prefix = whoLabel ? 'Done by ' + whoLabel + ': ' : 'Cloud update: ';
+    return parts.length ? prefix + parts.join(', ') : (whoLabel ? 'Updated by ' + whoLabel : 'Updated from cloud');
   }
 
   /* ---- orchestration ---- */
@@ -942,6 +1014,7 @@
   window.HLCloud = {
     attach(opt) {
       adapter = opt;
+      reloadFromStorage();
       closeRealtime();
       clearTimeout(statusTimer); statusTimer = null;
       if (isConnected()) {
@@ -953,6 +1026,13 @@
       }
       setStatus('Saved on this device', 'offline');
       return Promise.resolve(false);
+    },
+    reloadFromStorage,
+    setDeviceName(name) {
+      config.deviceName = String(name || '').trim().slice(0, 32);
+      saveConfig();
+      if (isConnected() && window.HLPush) window.HLPush.syncSubscriptionMeta();
+      return config.deviceName;
     },
     notifyChanged, signIn, disconnect, syncNow, pendingCount, rest, callFunction,
     allowMassDelete() { allowMassDelete = true; },
@@ -967,6 +1047,14 @@
     if (!isConnected()) return;
     connectRealtime();
     syncNow();
+  });
+  window.addEventListener('pagehide', () => {
+    if (!isConnected() || !adapter || current) return;
+    if (syncTimer || pendingCount() > 0) {
+      clearTimeout(syncTimer);
+      syncTimer = null;
+      syncNow();
+    }
   });
   document.addEventListener('visibilitychange', () => {
     if (!isConnected()) return;

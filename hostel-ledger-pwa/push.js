@@ -6,17 +6,24 @@
 
   function readPrefs() {
     try {
-      const raw = localStorage.getItem(PREFS_KEY);
+      const raw = window.HLStorage ? window.HLStorage.getItem(PREFS_KEY) : localStorage.getItem(PREFS_KEY);
       return raw ? Object.assign(defaultPrefs(), JSON.parse(raw)) : defaultPrefs();
     } catch (e) {
       return defaultPrefs();
     }
   }
   function savePrefs(p) {
-    try { localStorage.setItem(PREFS_KEY, JSON.stringify(p)); } catch (e) { /* ignore */ }
+    try {
+      const str = JSON.stringify(p);
+      if (window.HLStorage) window.HLStorage.setItem(PREFS_KEY, str);
+      else localStorage.setItem(PREFS_KEY, str);
+    } catch (e) { /* ignore */ }
   }
 
   let prefs = readPrefs();
+  if (window.HLStorage && window.HLStorage.ready) {
+    window.HLStorage.ready().then(() => { prefs = readPrefs(); }).catch(() => {});
+  }
   let cachedSub = null;
   let lastSyncedTz = '';
 
@@ -120,10 +127,12 @@
     if (!sub) return;
     const keys = serializeSubscription(sub);
     if (!keys) return;
+    const cfg = window.HLCloud.getConfig();
+    const deviceName = (cfg && cfg.deviceName ? String(cfg.deviceName).trim() : '');
     const tz = getTimezone();
     try {
       const existing = await window.HLCloud.rest(
-        '/rest/v1/push_subscriptions?endpoint=eq.' + encodeURIComponent(keys.endpoint) + '&select=endpoint,timezone,notify_meal_reminder,notify_sync_updates'
+        '/rest/v1/push_subscriptions?endpoint=eq.' + encodeURIComponent(keys.endpoint) + '&select=endpoint,device_name,timezone,notify_meal_reminder,notify_sync_updates'
       );
       if (!Array.isArray(existing) || existing.length === 0) {
         await upsertSubscriptionRow(sub);
@@ -135,12 +144,15 @@
         notifySyncUpdates: row.notify_sync_updates !== false
       };
       savePrefs(prefs);
-      if (row.timezone !== tz && lastSyncedTz !== tz) {
+      const patch = {};
+      if (row.timezone !== tz && lastSyncedTz !== tz) patch.timezone = tz;
+      if ((row.device_name || '') !== deviceName) patch.device_name = deviceName;
+      if (Object.keys(patch).length) {
         await window.HLCloud.rest('/rest/v1/push_subscriptions?endpoint=eq.' + encodeURIComponent(keys.endpoint), {
           method: 'PATCH',
-          body: JSON.stringify({ timezone: tz })
+          body: JSON.stringify(patch)
         });
-        lastSyncedTz = tz;
+        if (patch.timezone) lastSyncedTz = tz;
       }
     } catch (e) {
       /* ignore silent sync errors */
@@ -234,7 +246,10 @@
     try {
       const sub = cachedSub || await getActiveSubscription();
       const cfg = window.HLCloud.getConfig();
-      const actor = (cfg && cfg.deviceName) || 'Hostel mate';
+      const actor = (cfg && cfg.deviceName && cfg.deviceName.trim()) || 'Hostel mate';
+      const rawSummary = String(summary || 'Updated meals or ledger entries.').trim();
+      const hasActorPrefix = /^(done by|updated by)\b/i.test(rawSummary);
+      const formattedSummary = hasActorPrefix ? rawSummary : ('Done by ' + actor + ': ' + rawSummary);
       const info = meta && typeof meta === 'object' ? meta : {};
       await window.HLCloud.callFunction('push-notifications', {
         method: 'POST',
@@ -243,7 +258,7 @@
           senderEndpoint: sub ? sub.endpoint : '',
           deviceName: actor,
           actor,
-          summary: summary || 'Updated meals or ledger entries.',
+          summary: formattedSummary,
           details: Array.isArray(info.details) ? info.details.slice(0, 6) : [],
           date: info.date || '',
           category: info.category || 'sync'

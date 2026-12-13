@@ -32,11 +32,12 @@
 
 <!--
   HOSTEL LEDGER PWA. App styles and scripts are external same-origin assets.
-  Data is saved in this browser's localStorage and, when Cloud sync is connected, mirrored to Supabase.
+  Data is saved in this browser's IndexedDB (with localStorage fallback) and, when Cloud sync is connected, mirrored to Supabase.
   Settings > Download backup makes an extra safety copy.
 -->
 <link rel="stylesheet" href="styles.css" fetchpriority="high" />
 <script src="theme.js" defer></script>
+<script src="storage.js" defer></script>
 <script src="pwa.js" defer></script>
 <script src="cloud.js" defer></script>
 <script src="push.js" defer></script>
